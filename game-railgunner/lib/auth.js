@@ -4,6 +4,10 @@
 //   api.account.getProfile()  -> { accountId, userName, headIcon, mobile, code, notification }
 // The `code` is a 5-minute, one-time ticket that the *game server* exchanges for
 // a trusted session via checkAccountCode (developerSk stays on the server).
+// Per the Rokid docs it must never be cached or reused, so it lives only in
+// memory until it is exchanged, and the phone number is never stored.
+// Users grant access in the Rokid AI App: 主页 → 推荐设置 → 三方服务授权;
+// the developer enables "Rokid 账号信息" under AIUI Studio → 构建与提审 → 权限依赖.
 //
 // On desktop preview / hosts without OpenAPI we fall back to a local guest id.
 
@@ -36,8 +40,18 @@ export function createAuth(storage = memoryStorage()) {
   function save(profile) {
     state.profile = profile;
     state.provider = profile.provider;
-    try { storage.set(STORAGE_KEY, JSON.stringify(profile)); } catch { /* storage full */ }
+    // persist only what the home screen shows; never the one-time code or phone
+    const keep = { accountId: profile.accountId, userName: profile.userName, headIcon: profile.headIcon, provider: profile.provider };
+    try { storage.set(STORAGE_KEY, JSON.stringify(keep)); } catch { /* storage full */ }
     return profile;
+  }
+
+  /** Turn host errors into something a player can act on. */
+  function explain(err) {
+    const msg = String((err && (err.message || err.msg)) || err || '');
+    if (/票据失效|ticket/i.test(msg)) return 'Rokid 登录已失效，请在手机 Rokid AI App 重新登录';
+    if (/签约|未授权|auth/i.test(msg)) return '请在 Rokid AI App → 推荐设置 → 三方服务授权 中授权';
+    return msg.slice(0, 40) || '账号授权失败';
   }
 
   async function loadOpenAPI() {
@@ -68,8 +82,13 @@ export function createAuth(storage = memoryStorage()) {
         return profile;
       }
       const api = await mod.createOpenAPI();
-      try { await api.auth.checkUserAuth(); } catch { /* informational only */ }
-      const profile = await api.account.getProfile();
+      // informational only: the docs say not to treat a failed check as a hard gate
+      try { const res = await api.auth.checkUserAuth(); state.authorized = !!res?.data?.checkResult; } catch { state.authorized = false; }
+      let profile;
+      try { profile = await api.account.getProfile(); } catch (err) { throw new Error(explain(err)); }
+      if (!profile || !profile.accountId) {
+        throw new Error(profile?.notification ? String(profile.notification) : '请在 Rokid AI App → 推荐设置 → 三方服务授权 中授权');
+      }
       const clean = save({
         accountId: String(profile?.accountId || ''),
         userName: String(profile?.userName || '玩家'),
@@ -78,7 +97,9 @@ export function createAuth(storage = memoryStorage()) {
         notification: profile?.notification || null,
         provider: 'rokid',
       });
-      state.message = clean.notification ? String(clean.notification) : '';
+      // without a code the server can't verify the account: show the host's hint
+      state.message = clean.notification ? String(clean.notification)
+        : (!clean.code ? '已读取账号 · 完成三方服务授权后才能上榜' : '');
       return clean;
     } finally {
       state.loading = false;
@@ -92,5 +113,5 @@ export function createAuth(storage = memoryStorage()) {
     try { storage.remove(STORAGE_KEY); } catch { /* ignore */ }
   }
 
-  return { state, load, login, logout };
+  return { state, load, login, logout, explain };
 }

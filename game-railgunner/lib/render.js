@@ -150,49 +150,65 @@ const BUILDINGS = Array.from({ length: 52 }, (_, i) => {
   };
 });
 
+// Stars: two twinkle groups, one alpha change each (not one per star).
+const STAR_P = [0, 0, 0];
 function drawSky(ctx, game, view, basis) {
   const roll = rollOf(game);
-  for (let i = 0; i < (LOW_FX ? 22 : STARS.length); i += 1) {
-    const [az, el] = STARS[i];
-    const p = project([Math.sin(az) * Math.cos(el) * 80, Math.sin(el) * 80, Math.cos(az) * Math.cos(el) * 80], view, basis, 0, roll);
-    if (!onScreen(p, view)) continue;
-    const tw = 0.08 + 0.06 * Math.sin(game.t * 1.7 + i * 2.3);
-    withAlpha(ctx, tw, () => { ctx.fillStyle = GREEN; ctx.fillRect(Math.round(p.x), Math.round(p.y), 1, 1); });
+  const n = LOW_FX ? 22 : STARS.length;
+  const base = ctx.globalAlpha;
+  ctx.fillStyle = GREEN;
+  for (let grp = 0; grp < 2; grp += 1) {
+    ctx.globalAlpha = base * (0.1 + 0.05 * Math.sin(game.t * 1.7 + grp * 2.1));
+    for (let i = grp; i < n; i += 2) {
+      const [az, el] = STARS[i];
+      STAR_P[0] = Math.sin(az) * Math.cos(el) * 80; STAR_P[1] = Math.sin(el) * 80; STAR_P[2] = Math.cos(az) * Math.cos(el) * 80;
+      const p = project(STAR_P, view, basis, 0, roll);
+      if (p && p.x >= 0 && p.x < view.width && p.y >= 0 && p.y < view.height) ctx.fillRect(Math.round(p.x), Math.round(p.y), 1, 1);
+    }
   }
+  ctx.globalAlpha = base;
 }
 
+// Skyline: every visible building in one path per brightness group.
+const CITY_P = [0, 0, 0];
 function drawCity(ctx, game, view, basis) {
   const roll = rollOf(game);
-  for (const b of BUILDINGS) {
-    if (LOW_FX && b.far && b.windows === 1) continue;
-    if (Math.abs(wrapAngle(b.a - game.yaw)) > 60 * DEG) continue;
-    const ca = Math.cos(b.a), sa = Math.sin(b.a);
-    const hw = b.w / 2;
-    const at = (u, y) => [b.d * sa + u * ca, y, b.d * ca - u * sa];
-    const bl = project(at(-hw, GROUND_Y), view, basis, 0, roll);
-    const tl = project(at(-hw, b.h), view, basis, 0, roll);
-    const tr = project(at(hw, b.h), view, basis, 0, roll);
-    const br = project(at(hw, GROUND_Y), view, basis, 0, roll);
-    if (!bl || !tl || !tr || !br) continue;
-    const alpha = b.far ? 0.16 : 0.26;
-    withAlpha(ctx, alpha, () => {
-      ctx.strokeStyle = GREEN;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
+  const base = ctx.globalAlpha;
+  ctx.strokeStyle = GREEN;
+  ctx.lineWidth = 1;
+  for (const far of [true, false]) {
+    ctx.globalAlpha = base * (far ? 0.16 : 0.26);
+    ctx.beginPath();
+    for (const b of BUILDINGS) {
+      if (b.far !== far) continue;
+      if (LOW_FX && b.far && b.windows === 1) continue;
+      if (Math.abs(wrapAngle(b.a - game.yaw)) > 60 * DEG) continue;
+      const ca = Math.cos(b.a), sa = Math.sin(b.a);
+      const hw = b.w / 2;
+      const at = (u, y) => { CITY_P[0] = b.d * sa + u * ca; CITY_P[1] = y; CITY_P[2] = b.d * ca - u * sa; return project(CITY_P, view, basis, 0, roll); };
+      const bl = at(-hw, GROUND_Y), tl = at(-hw, b.h), tr = at(hw, b.h), br = at(hw, GROUND_Y);
+      if (!bl || !tl || !tr || !br) continue;
       ctx.moveTo(bl.x, bl.y); ctx.lineTo(tl.x, tl.y); ctx.lineTo(tr.x, tr.y); ctx.lineTo(br.x, br.y);
-      ctx.stroke();
-    });
-    if (!b.far && !LOW_FX) {
-      // a column of window lights reads as "city" without adding clutter
+      if (!far && !LOW_FX) b.__win = [tl, tr, bl]; else b.__win = null;
+    }
+    ctx.stroke();
+  }
+  if (!LOW_FX) {
+    // a column of window lights reads as "city" without adding clutter
+    ctx.globalAlpha = base * 0.18;
+    ctx.fillStyle = GREEN;
+    for (const b of BUILDINGS) {
+      if (!b.__win) continue;
+      const [tl, tr, bl] = b.__win;
       for (let r = 1; r <= 3; r += 1) {
         if ((r + b.windows) % 2) continue;
         const k = r / 4.2;
-        const x = tl.x + (tr.x - tl.x) * 0.5;
-        const y = bl.y + (tl.y - bl.y) * k;
-        withAlpha(ctx, 0.18, () => { ctx.fillStyle = GREEN; ctx.fillRect(Math.round(x), Math.round(y), 2, 1); });
+        ctx.fillRect(Math.round(tl.x + (tr.x - tl.x) * 0.5), Math.round(bl.y + (tl.y - bl.y) * k), 2, 1);
       }
+      b.__win = null;
     }
   }
+  ctx.globalAlpha = base;
 }
 
 function drawGround(ctx, game, view, basis) {
@@ -201,14 +217,14 @@ function drawGround(ctx, game, view, basis) {
   withAlpha(ctx, 0.42, () => {
     ctx.strokeStyle = GREEN;
     ctx.lineWidth = 1;
-    groundRing(ctx, game, view, basis, 90, { step: 5 });
+    groundRing(ctx, game, view, basis, 90, { step: 8 });
   });
 
   // playable arc: distance rings + spokes, only inside the front arc
   withAlpha(ctx, 0.22, () => {
     ctx.strokeStyle = GREEN;
     ctx.lineWidth = 1;
-    for (const d of [7, 20, 30]) groundRing(ctx, game, view, basis, d, { from: -ARC_MAX, to: ARC_MAX, step: 2 });
+    for (const d of [7, 20, 30]) groundRing(ctx, game, view, basis, d, { from: -ARC_MAX, to: ARC_MAX, step: 4 });
     for (let deg = -15; deg <= 15; deg += 15) {
       const a = deg * DEG;
       worldPath(ctx, [polar(a, DEFENSE_R + 0.6, GROUND_Y), polar(a, 12, GROUND_Y), polar(a, 30, GROUND_Y)], view, basis, roll);
@@ -229,7 +245,7 @@ function drawGround(ctx, game, view, basis) {
   withAlpha(ctx, danger, () => {
     ctx.strokeStyle = game.hurtFlash > 0 ? WHITE : GREEN;
     ctx.lineWidth = 2;
-    groundRing(ctx, game, view, basis, DEFENSE_R, { step: 3 });
+    groundRing(ctx, game, view, basis, DEFENSE_R, { step: 5 });
   });
 
   // arc edges: two lines of light posts at ±30°, framing the battlefield
@@ -273,8 +289,44 @@ const easeOut = (k) => 1 - (1 - k) * (1 - k);
  * (far side dimmer), white accents and pulsing energy cores. Fades in from a
  * scan when it spawns and shatters outward when it dies.
  */
-function drawWireObject(ctx, game, view, basis, o) {
-  const lod = o.d > 17 ? 1 : 0;
+// Level of detail. tier 0: full hologram (nearest few only), tier 1: outline +
+// accents + core, tier 2: silhouette + core. Keeps a busy wave cheap on the
+// glasses' CPU while the closest, most important monsters keep every layer.
+export const FULL_DETAIL_MAX = 4;
+export const FULL_DETAIL_D = 11;
+export const OUTLINE_D = 20;
+// opts.quality (set by the page from measured frame cost): 2 high, 1 medium, 0 low
+const QUALITY = [
+  { full: 1, fullD: 8, outlineD: 12 },
+  { full: 2, fullD: 10, outlineD: 16 },
+  { full: FULL_DETAIL_MAX, fullD: FULL_DETAIL_D, outlineD: OUTLINE_D },
+];
+let DETAIL = QUALITY[2];
+const SCREEN = [];      // reused per monster: projected vertices
+const FRONT = [];       // reused segment lists
+const BACK = [];
+const EXTRA = [];
+
+function collectSegs(out, list, screen, burst, cx, cy, dead) {
+  out.length = 0;
+  for (let i = 0; i < list.length; i += 1) {
+    const A = screen[list[i][0]], B = screen[list[i][1]];
+    if (!A || !B) continue;
+    if (burst) {
+      const ox = ((A.x + B.x) / 2 - cx) * burst, oy = ((A.y + B.y) / 2 - cy) * burst + 18 * dead * dead;
+      out.push({ A: { x: A.x + ox, y: A.y + oy, z: A.z }, B: { x: B.x + ox, y: B.y + oy, z: B.z } });
+    } else out.push({ A, B });
+  }
+  return out;
+}
+
+/**
+ * Hologram monster: translucent panels, a soft glow, depth-shaded wireframe
+ * (far side dimmer), white accents and pulsing energy cores. Fades in from a
+ * scan when it spawns and shatters outward when it dies.
+ */
+function drawWireObject(ctx, game, view, basis, o, tier = 0) {
+  const lod = tier; // 0 full, 1 outline, 2 silhouette
   const urgency = clamp(1 - (o.d - DEFENSE_R) / 18, 0, 1);
   const mesh = buildMesh(o.kind, game.t, o.phase || 0, { hp: o.hp, maxHp: o.maxHp, urgency, lod });
   if (!mesh) return false;
@@ -284,97 +336,105 @@ function drawWireObject(ctx, game, view, basis, o) {
   const scale = (o.r * (VISUAL_SCALE[o.kind] || 1.2) / 0.5) * (0.6 + 0.4 * born);
   const bob = o.kind === 'drone' ? Math.sin(game.t * 3 + (o.phase || 0)) * 0.05 : 0;
   const roll = rollOf(game);
-  const face = o.a + Math.PI; // the mesh front (+z) turns toward the player
-  const cy = o.y + bob;
-  const screen = mesh.verts.map((v) => {
-    let p = v;
-    if (mesh.pitch) p = rotateX(p, mesh.pitch);
-    p = rotateY(p, (mesh.yaw || 0) + face);
-    return project([o.x + p[0] * scale, cy + p[1] * scale, o.z + p[2] * scale], view, basis, 0, roll);
-  });
-  const center = project([o.x, cy, o.z], view, basis, 0, roll);
+  const cyw = o.y + bob;
+  // one rotation for the whole mesh: pitch, then yaw toward the player
+  const yaw = (mesh.yaw || 0) + o.a + Math.PI;
+  const cyaw = Math.cos(yaw), syaw = Math.sin(yaw);
+  const cp = Math.cos(mesh.pitch || 0), sp = Math.sin(mesh.pitch || 0);
+  const verts = mesh.verts;
+  SCREEN.length = verts.length;
+  const P = [0, 0, 0];
+  for (let i = 0; i < verts.length; i += 1) {
+    const v = verts[i];
+    const y1 = v[1] * cp - v[2] * sp;
+    const z1 = v[1] * sp + v[2] * cp;
+    const x2 = v[0] * cyaw + z1 * syaw;
+    const z2 = -v[0] * syaw + z1 * cyaw;
+    P[0] = o.x + x2 * scale; P[1] = cyw + y1 * scale; P[2] = o.z + z2 * scale;
+    SCREEN[i] = project(P, view, basis, 0, roll);
+  }
+  P[0] = o.x; P[1] = cyw; P[2] = o.z;
+  const center = project(P, view, basis, 0, roll);
   if (!center) return false;
 
-  // shatter: every segment flies away from the centre as the monster dies
   const burst = dead > 0 ? 1.4 * dead : 0;
-  const seg = (list) => {
-    const out = [];
-    for (const [a, b] of list) {
-      const A = screen[a], B = screen[b];
-      if (!A || !B) continue;
-      if (burst) {
-        const mx = (A.x + B.x) / 2 - center.x, my = (A.y + B.y) / 2 - center.y;
-        const ox = mx * burst, oy = my * burst + 18 * dead * dead;
-        out.push({ A: { x: A.x + ox, y: A.y + oy, z: A.z }, B: { x: B.x + ox, y: B.y + oy, z: B.z } });
-      } else out.push({ A, B });
-    }
-    return out;
-  };
-  const main = seg(mesh.edges);
+  const main = collectSegs(EXTRA, mesh.edges, SCREEN, burst, center.x, center.y, dead);
   if (!main.length) return false;
-  const front = [], back = [];
-  for (const sgm of main) ((sgm.A.z + sgm.B.z) / 2 <= center.z ? front : back).push(sgm);
+  FRONT.length = 0; BACK.length = 0;
+  let top = Infinity, left = Infinity, right = -Infinity;
+  for (let i = 0; i < main.length; i += 1) {
+    const sgm = main[i];
+    if (tier === 2 || (sgm.A.z + sgm.B.z) / 2 <= center.z) FRONT.push(sgm); else BACK.push(sgm);
+    if (sgm.A.y < top) top = sgm.A.y; if (sgm.B.y < top) top = sgm.B.y;
+    if (sgm.A.x < left) left = sgm.A.x; if (sgm.B.x < left) left = sgm.B.x;
+    if (sgm.A.x > right) right = sgm.A.x; if (sgm.B.x > right) right = sgm.B.x;
+  }
 
+  const base = ctx.globalAlpha;
   const near = clamp(1.3 - o.d / 30, 0.45, 1);
   const life = born * (1 - dead);
   const hot = o.flash > 0;
   const color = hot ? WHITE : GREEN;
-  let top = Infinity, left = Infinity, right = -Infinity;
-  for (const sgm of main) {
-    top = Math.min(top, sgm.A.y, sgm.B.y);
-    left = Math.min(left, sgm.A.x, sgm.B.x);
-    right = Math.max(right, sgm.A.x, sgm.B.x);
-  }
 
-  // 1) hologram panels
-  if (!dead && mesh.faces.length && (!LOW_FX || !lod)) {
-    withAlpha(ctx, (hot ? 0.3 : 0.1) * near * life, () => {
-      ctx.fillStyle = color;
-      ctx.beginPath();
-      for (const f of mesh.faces) {
-        const pts = f.map((i) => screen[i]);
-        if (pts.some((q) => !q)) continue;
-        ctx.moveTo(pts[0].x, pts[0].y);
-        for (let k = 1; k < pts.length; k += 1) ctx.lineTo(pts[k].x, pts[k].y);
-        ctx.closePath();
-      }
-      ctx.fill();
-    });
+  // 1) hologram panels (full detail only)
+  if (tier === 0 && !dead && mesh.faces.length) {
+    ctx.globalAlpha = base * (hot ? 0.3 : 0.1) * near * life;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    for (const f of mesh.faces) {
+      const q0 = SCREEN[f[0]];
+      if (!q0) continue;
+      let ok = true;
+      for (let k = 1; k < f.length; k += 1) if (!SCREEN[f[k]]) { ok = false; break; }
+      if (!ok) continue;
+      ctx.moveTo(q0.x, q0.y);
+      for (let k = 1; k < f.length; k += 1) ctx.lineTo(SCREEN[f[k]].x, SCREEN[f[k]].y);
+      ctx.closePath();
+    }
+    ctx.fill();
   }
-  // 2) soft glow around the near side
-  if (!LOW_FX && o.d < 16) {
-    withAlpha(ctx, 0.16 * near * life, () => {
-      ctx.strokeStyle = color;
-      ctx.lineWidth = o.d < 8 ? 5 : 4;
-      strokeSegs(ctx, front);
-    });
+  // 2) soft glow around the near side (full detail, full effects only)
+  if (tier === 0 && !LOW_FX) {
+    ctx.globalAlpha = base * 0.16 * near * life;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = o.d < 8 ? 5 : 4;
+    strokeSegs(ctx, FRONT);
   }
-  // 3) wireframe: far side dim, near side bright
+  // 3) wireframe: far side dim, near side bright (one stroke at a distance)
   const lw = o.d < 9 ? 1.8 : o.d < 18 ? 1.4 : 1.1;
-  withAlpha(ctx, 0.42 * near * life, () => { ctx.strokeStyle = color; ctx.lineWidth = 1; strokeSegs(ctx, back); });
-  withAlpha(ctx, near * life, () => { ctx.strokeStyle = color; ctx.lineWidth = lw; strokeSegs(ctx, front); });
+  ctx.strokeStyle = color;
+  if (tier === 0) {
+    ctx.globalAlpha = base * 0.42 * near * life; ctx.lineWidth = 1; strokeSegs(ctx, BACK);
+    ctx.globalAlpha = base * near * life; ctx.lineWidth = lw; strokeSegs(ctx, FRONT);
+  } else {
+    if (tier === 1) for (let i = 0; i < BACK.length; i += 1) FRONT.push(BACK[i]);
+    ctx.globalAlpha = base * 0.85 * near * life; ctx.lineWidth = lw; strokeSegs(ctx, FRONT);
+  }
   // 4) fine detail
-  if (!lod && mesh.faint.length) {
-    withAlpha(ctx, 0.5 * near * life, () => { ctx.strokeStyle = color; ctx.lineWidth = 1; strokeSegs(ctx, seg(mesh.faint)); });
+  if (tier === 0 && mesh.faint.length) {
+    ctx.globalAlpha = base * 0.5 * near * life; ctx.lineWidth = 1;
+    strokeSegs(ctx, collectSegs(EXTRA, mesh.faint, SCREEN, burst, center.x, center.y, dead));
   }
   // 5) accents: eyes, spikes, joints
-  if (mesh.accent.length) {
-    withAlpha(ctx, 0.95 * life, () => { ctx.strokeStyle = WHITE; ctx.lineWidth = o.d < 9 ? 1.6 : 1.2; strokeSegs(ctx, seg(mesh.accent)); });
+  if (tier < 2 && mesh.accent.length) {
+    ctx.globalAlpha = base * 0.95 * life; ctx.strokeStyle = WHITE; ctx.lineWidth = o.d < 9 ? 1.6 : 1.2;
+    strokeSegs(ctx, collectSegs(EXTRA, mesh.accent, SCREEN, burst, center.x, center.y, dead));
   }
   // 6) energy cores
   for (const c of mesh.cores) {
-    const q = screen[c.i];
+    const q = SCREEN[c.i];
     if (!q) continue;
     const pulse = 0.75 + 0.25 * Math.sin(game.t * (c.pulse || 4) + (o.phase || 0));
     const r = clamp(c.r * scale * q.scale * pulse, 1.2, 8) * (1 + dead * 2);
-    if (!LOW_FX) withAlpha(ctx, 0.25 * life, () => circle(ctx, q.x, q.y, r * 1.7, GREEN, null));
-    withAlpha(ctx, life, () => circle(ctx, q.x, q.y, Math.max(1, r * 0.75), WHITE, null));
+    if (!LOW_FX && tier === 0) { ctx.globalAlpha = base * 0.25 * life; circle(ctx, q.x, q.y, r * 1.7, GREEN, null); }
+    ctx.globalAlpha = base * life; circle(ctx, q.x, q.y, Math.max(1, r * 0.75), WHITE, null);
   }
   // spawn scan line sweeping down over the newcomer
-  if (born < 1 && !LOW_FX) {
+  if (born < 1 && tier < 2) {
     const sy = top + (center.y - top) * 2 * born;
-    withAlpha(ctx, 0.7 * (1 - born), () => { ctx.strokeStyle = WHITE; ctx.lineWidth = 1; line(ctx, left - 6, sy, right + 6, sy); });
+    ctx.globalAlpha = base * 0.7 * (1 - born); ctx.strokeStyle = WHITE; ctx.lineWidth = 1; line(ctx, left - 6, sy, right + 6, sy);
   }
+  ctx.globalAlpha = base;
   return { top, left, right };
 }
 
@@ -413,24 +473,13 @@ function drawFlatObject(ctx, game, p, o, size, alpha) {
   });
 }
 
-function drawEnemy(ctx, game, view, basis, o, lockedId, style, sprites) {
+function drawEnemy(ctx, game, view, basis, o, lockedId, style, sprites, tier = 0) {
   const roll = rollOf(game);
   const p = project([o.x, o.y, o.z], view, basis, 0, roll);
   if (!onScreen(p, view, 120)) return;
   const near = clamp(1.25 - o.d / 34, 0.35, 1);
 
   // ground anchor: shadow under every enemy, plus a tether for drones
-  if (o.alive) {
-    const g = project([o.x, GROUND_Y + 0.02, o.z], view, basis, 0, roll);
-    if (g) {
-      const sw = clamp(o.r * 2.4 * p.scale, 4, 50);
-      withAlpha(ctx, 0.3 * near, () => {
-        ctx.strokeStyle = GREEN; ctx.lineWidth = 1.5;
-        line(ctx, g.x - sw / 2, g.y, g.x + sw / 2, g.y);
-        if (o.kind === 'drone') { ctx.lineWidth = 1; withAlpha(ctx, 0.45, () => line(ctx, g.x, g.y, p.x, p.y)); }
-      });
-    }
-  }
 
   let bounds = null;
   const sprite = ENEMY_SPRITES && sprites ? sprites[o.kind] : null;
@@ -440,7 +489,7 @@ function drawEnemy(ctx, game, view, basis, o, lockedId, style, sprites) {
     withAlpha(ctx, near * 0.85, () => drawSprite(ctx, sprite, p.x - w / 2, p.y - h / 2, w, h));
     bounds = { top: p.y - h / 2, left: p.x - w / 2, right: p.x + w / 2 };
   } else if (style === 'wire') {
-    bounds = drawWireObject(ctx, game, view, basis, o) || null;
+    bounds = drawWireObject(ctx, game, view, basis, o, tier) || null;
     if (!bounds && !o.alive) return;
   }
   if (!bounds) {
@@ -460,9 +509,51 @@ function drawEnemy(ctx, game, view, basis, o, lockedId, style, sprites) {
   }
 }
 
+const SORTED = [];
+const SH_P = [0, 0, 0];
+/** Ground shadows and drone tethers for every enemy, in two strokes. */
+function drawShadows(ctx, game, view, basis) {
+  const roll = rollOf(game);
+  const base = ctx.globalAlpha;
+  ctx.strokeStyle = GREEN;
+  for (let pass = 0; pass < 2; pass += 1) {
+    ctx.globalAlpha = base * (pass ? 0.13 : 0.28);
+    ctx.lineWidth = pass ? 1 : 1.5;
+    ctx.beginPath();
+    for (const o of SORTED) {
+      if (!o.alive || (pass && o.kind !== 'drone')) continue;
+      SH_P[0] = o.x; SH_P[1] = GROUND_Y + 0.02; SH_P[2] = o.z;
+      const g = project(SH_P, view, basis, 0, roll);
+      if (!g || g.x < -60 || g.x > view.width + 60) continue;
+      if (pass) {
+        SH_P[1] = o.y;
+        const p = project(SH_P, view, basis, 0, roll);
+        if (p) { ctx.moveTo(g.x, g.y); ctx.lineTo(p.x, p.y); }
+      } else {
+        const sw = clamp(o.r * 2.4 * g.scale, 4, 50);
+        ctx.moveTo(g.x - sw / 2, g.y); ctx.lineTo(g.x + sw / 2, g.y);
+      }
+    }
+    ctx.stroke();
+  }
+  ctx.globalAlpha = base;
+}
 function drawEnemies(ctx, game, view, basis, lockedId, style, sprites) {
-  const sorted = [...game.objects].sort((a, b) => b.d - a.d);
-  for (const o of sorted) drawEnemy(ctx, game, view, basis, o, lockedId, style, sprites);
+  SORTED.length = 0;
+  for (const o of game.objects) SORTED.push(o);
+  SORTED.sort((a, b) => a.d - b.d); // nearest first, to hand out detail
+  let full = 0;
+  for (const o of SORTED) {
+    let tier = o.d < DETAIL.outlineD ? 1 : 2;
+    if (o.d < DETAIL.fullD && full < DETAIL.full) { tier = 0; full += 1; }
+    if (o.id === lockedId && tier > 0) tier = 1; // the locked target always reads clearly
+    o.__tier = tier;
+  }
+  drawShadows(ctx, game, view, basis);
+  for (let i = SORTED.length - 1; i >= 0; i -= 1) {
+    const o = SORTED[i];
+    drawEnemy(ctx, game, view, basis, o, lockedId, style, sprites, o.__tier);
+  }
 }
 
 // ---------------------------------------------------------------- effects ----
@@ -506,12 +597,17 @@ function drawEffects(ctx, game, view, basis) {
       const debris = LOW_FX ? 4 : (big ? 8 : 6);
       withAlpha(ctx, k * 0.9, () => {
         ctx.lineWidth = 1;
-        for (let i = 0; i < debris; i += 1) {
-          const a = (i / debris) * Math.PI * 2 + e.x * 3.1 + e.z;
-          const l0 = 4 + inv * 10;
-          const l1 = l0 + 7 + inv * (big ? 22 : 16);
-          ctx.strokeStyle = i % 2 ? WHITE : GREEN;
-          line(ctx, p.x + Math.cos(a) * l0, p.y + Math.sin(a) * l0, p.x + Math.cos(a) * l1, p.y + Math.sin(a) * l1);
+        const l0 = 4 + inv * 10;
+        const l1 = l0 + 7 + inv * (big ? 22 : 16);
+        for (let odd = 0; odd < 2; odd += 1) {
+          ctx.strokeStyle = odd ? WHITE : GREEN;
+          ctx.beginPath();
+          for (let i = odd; i < debris; i += 2) {
+            const a = (i / debris) * Math.PI * 2 + e.x * 3.1 + e.z;
+            ctx.moveTo(p.x + Math.cos(a) * l0, p.y + Math.sin(a) * l0);
+            ctx.lineTo(p.x + Math.cos(a) * l1, p.y + Math.sin(a) * l1);
+          }
+          ctx.stroke();
         }
       });
       if (e.type === 'kill' && e.gain != null) drawPixelText(ctx, `+${e.gain}`, p.x + 10, p.y - 14 - inv * 16, 1, GREEN, k);
@@ -823,6 +919,7 @@ function drawOverlay(ctx, game, view, opts) {
     if (opts.newMedals && opts.newMedals.length) drawTextCentered(ctx, `新勋章：${opts.newMedals.join('、')}`, width / 2, 258, 13, GREEN);
     const pulse = 0.72 + 0.28 * Math.sin(game.t * 3.4);
     glowText('轻拍再来一局', 290, 19, pulse);
+    drawTextCentered(ctx, '前后滑动：返回主页', width / 2, 318, 11, GREEN, 0.5);
   }
 }
 
@@ -882,7 +979,7 @@ function drawMedals(ctx, view, medals, sprites = null) {
     drawText(ctx, medal.name, cx + 17, cy - 4, 12, GREEN, on ? 1 : 0.55);
     drawText(ctx, on ? `${tierName[medal.tier]} · ${medal.desc}` : medal.desc, cx + 17, cy + 11, 9, GREEN, on ? 0.55 : 0.3);
   });
-  drawTextCentered(ctx, '轻拍返回 · 前后滑动切换', width / 2, height - 24, 12, GREEN, 0.6);
+  drawTextCentered(ctx, '轻拍或前后滑动 返回', width / 2, height - 24, 12, GREEN, 0.6);
 }
 
 export function drawLeaderboard(ctx, board, view) {
@@ -917,7 +1014,7 @@ export function drawLeaderboard(ctx, board, view) {
   else if (board.signedIn) drawTextCentered(ctx, '本模式暂无我的成绩', width / 2, footerY, 13, GREEN, 0.6);
   else drawTextCentered(ctx, '未登录 · 轻拍登录 Rokid 账号', width / 2, footerY, 13, GREEN, 0.6 + 0.4 * Math.sin(t * 3));
   if (board.message) drawTextCentered(ctx, String(board.message).slice(0, 30), width / 2, height - 74, 11, GREEN, 0.4);
-  drawTextCentered(ctx, '轻拍 登录 / 刷新 · 前后滑动 切换', width / 2, height - 24, 12, GREEN, 0.6);
+  drawTextCentered(ctx, '轻拍 登录 / 刷新 · 前后滑动 返回', width / 2, height - 24, 12, GREEN, 0.6);
 }
 
 function ringProgress(ctx, x, y, r, k, color = WHITE, width = 2) {
@@ -952,7 +1049,7 @@ function drawSensitivity(ctx, game, view, cal) {
     drawTextCentered(ctx, `灵敏度 ${r.yaw.toFixed(2)}×`, width / 2, 172, 20, WHITE);
     drawTextCentered(ctx, `转头约 ${r.edgeTurn}° 就能瞄准战场边缘`, width / 2, 200, 13, GREEN, 0.8);
     drawTextCentered(ctx, '轻拍继续', width / 2, 246, 16, GREEN, 0.75 + 0.25 * Math.sin(game.t * 3.4));
-    drawTextCentered(ctx, '之后可在 前后滑动 → 灵敏度 重新测试', width / 2, height - 12, 10, GREEN, 0.45);
+    drawTextCentered(ctx, '之后可在主页「灵敏度」重新测试', width / 2, height - 12, 10, GREEN, 0.45);
     return;
   }
   if (!s) return;
@@ -1050,29 +1147,29 @@ function drawHome(ctx, game, view, opts) {
   const roll = 0;
   const fake = { ...game, yaw: drift, pitch: -0.03, roll: 0 };
 
-  // sky, skyline
+  // ---- background: sky, skyline, banded sun, scrolling floor
   drawSky(ctx, fake, view, basis);
   drawCity(ctx, fake, view, basis);
-  // banded sun behind the showcase
-  const sunX = 352, sunY = 176, sunR = 74;
-  for (let i = 0; i < 12; i += 1) {
-    const y = sunY - sunR + i * 7.2;
+  const sunX = 364, sunY = 118, sunR = 52;
+  const base = ctx.globalAlpha;
+  ctx.fillStyle = GREEN;
+  for (let i = 0; i < 10; i += 1) {
+    const y = sunY - sunR + i * 6;
     if (y > sunY + 2) break;
     const h = Math.sqrt(Math.max(0, sunR * sunR - (y - sunY) * (y - sunY)));
-    const gap = i > 5 ? (i - 5) * 0.9 : 0;
-    withAlpha(ctx, 0.16 + 0.01 * i, () => { ctx.fillStyle = GREEN; ctx.fillRect(sunX - h, y, h * 2, Math.max(1, 3.4 - gap * 0.5)); });
+    const gap = i > 4 ? (i - 4) * 0.7 : 0;
+    ctx.globalAlpha = base * (0.15 + 0.01 * i);
+    ctx.fillRect(sunX - h, y, h * 2, Math.max(1, 3 - gap * 0.5));
   }
-  // scrolling perspective floor
-  withAlpha(ctx, 0.5, () => {
-    ctx.strokeStyle = GREEN; ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (let x = -36; x <= 36; x += 4) {
-      const a = project([x, GROUND_Y, 1.2], view, basis, 0, roll);
-      const b = project([x, GROUND_Y, 70], view, basis, 0, roll);
-      if (a && b) { ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); }
-    }
-    ctx.stroke();
-  });
+  ctx.globalAlpha = base * 0.5;
+  ctx.strokeStyle = GREEN; ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let x = -36; x <= 36; x += 4) {
+    const a = project([x, GROUND_Y, 1.2], view, basis, 0, roll);
+    const b = project([x, GROUND_Y, 70], view, basis, 0, roll);
+    if (a && b) { ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); }
+  }
+  ctx.stroke();
   const scroll = (T * 3) % 3;
   for (let k = 0; k < 22; k += 1) {
     const z = 1.5 + k * 3 - scroll;
@@ -1080,127 +1177,110 @@ function drawHome(ctx, game, view, opts) {
     const a = project([-40, GROUND_Y, z], view, basis, 0, roll);
     const b = project([40, GROUND_Y, z], view, basis, 0, roll);
     if (!a || !b) continue;
-    withAlpha(ctx, clamp(0.7 - z / 70, 0.08, 0.6), () => { ctx.strokeStyle = GREEN; ctx.lineWidth = 1; line(ctx, a.x, a.y, b.x, b.y); });
+    ctx.globalAlpha = base * clamp(0.7 - z / 70, 0.08, 0.6);
+    line(ctx, a.x, a.y, b.x, b.y);
   }
+  ctx.globalAlpha = base;
 
-  // monster showcase (right): a real game model on a hologram pedestal
+  // ---- monster showcase (upper right)
   const slot = Math.floor(T / HOME_SLOT);
   const kind = HOME_KINDS[slot % HOME_KINDS.length];
   const local = T - slot * HOME_SLOT;
   const sa = Math.atan((sunX - view.cx) / view.focal) + drift;
-  const d = kind === 'armor' ? 8.2 : kind === 'drone' ? 5.6 : 7.4;
-  const yByKind = { drone: -0.15, barrel: -0.35, blocker: -0.25, armor: -0.25 };
+  const d = kind === 'armor' ? 9.6 : kind === 'drone' ? 6.8 : 8.6;
+  const yByKind = { drone: 0.62, barrel: 0.45, blocker: 0.5, armor: 0.58 };
   const R0 = { drone: 0.42, barrel: 0.5, blocker: 0.62, armor: 0.5 };
-  const spin = sa + Math.sin(T * 0.9) * 0.55; // sway toward the viewer, never side-on
+  const hp = kind === 'armor' ? 3 : kind === 'blocker' ? 2 : 1;
   const show = {
-    kind, r: R0[kind], hp: kind === 'armor' ? 3 : kind === 'blocker' ? 2 : 1, maxHp: kind === 'armor' ? 3 : kind === 'blocker' ? 2 : 1,
-    x: d * Math.sin(sa), z: d * Math.cos(sa), y: yByKind[kind], d: 14, a: spin, phase: slot * 1.7,
+    kind, r: R0[kind], hp, maxHp: hp,
+    x: d * Math.sin(sa), z: d * Math.cos(sa), y: yByKind[kind], d: 9, a: sa + Math.sin(T * 0.9) * 0.55, phase: slot * 1.7,
     alive: local < HOME_SLOT - 0.3, bornAt: game.t - local, deadAt: game.t - (local - (HOME_SLOT - 0.3)), flash: 0,
   };
-  const ped = project([show.x, GROUND_Y + 0.02, show.z], view, basis, 0, roll);
-  if (ped) {
-    withAlpha(ctx, 0.5, () => {
-      ctx.strokeStyle = GREEN; ctx.lineWidth = 1;
-      for (const [rw, rh] of [[46, 9], [30, 6]]) {
-        ctx.beginPath();
-        for (let i = 0; i <= 32; i += 1) {
-          const q = (i / 32) * Math.PI * 2;
-          const x = ped.x + Math.cos(q) * rw, y = ped.y + Math.sin(q) * rh;
-          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-        }
-        ctx.stroke();
-      }
-    });
-    if (!LOW_FX) {
-      // projector beam: a few rising scan lines above the pedestal
-      for (let i = 0; i < 4; i += 1) {
-        const k = ((T * 0.6 + i / 4) % 1);
-        const y = ped.y - k * 110;
-        const w = 44 - k * 18;
-        withAlpha(ctx, 0.35 * (1 - k), () => { ctx.strokeStyle = GREEN; ctx.lineWidth = 1; line(ctx, ped.x - w, y, ped.x + w, y); });
-      }
-    }
-  }
-  drawWireObject(ctx, { ...game, t: T }, view, basis, show);
-  const [name, trait] = HOME_INFO[kind];
-  const labelY = ped ? ped.y + 26 : 260;
-  ctx.fillStyle = '#000000';
-  ctx.fillRect(sunX - 92, labelY - 13, 184, 54);
-  drawTextCentered(ctx, name, sunX, labelY, 17, GREEN, local < 0.3 ? local / 0.3 : 1);
-  drawTextCentered(ctx, trait, sunX, labelY + 19, 10, GREEN, 0.6);
-  HOME_KINDS.forEach((k, i) => {
-    const x = sunX - 21 + i * 14;
-    withAlpha(ctx, k === kind ? 0.95 : 0.3, () => circle(ctx, x, labelY + 36, 2.2, GREEN, null));
-  });
+  drawWireObject(ctx, { ...game, t: T }, view, basis, show, 0);
+  const [name] = HOME_INFO[kind];
+  drawTextCentered(ctx, name, sunX, 176, 11, GREEN, local < 0.3 ? local / 0.3 : 0.8);
 
-  // left column sits on a clean panel: black is "off" on the glasses, so
-  // this simply removes the floor lines behind the text
+  // ---- left panel: title + menu (black = "off" on the glasses, so the floor never runs through text)
   ctx.fillStyle = '#000000';
-  ctx.fillRect(0, 0, 236, height - 26);
-  for (let i = 0; i < 6; i += 1) {
-    withAlpha(ctx, 1 - i / 6, () => { ctx.fillStyle = '#000000'; ctx.fillRect(236 + i * 6, 0, 6, height - 26); });
-  }
-  withAlpha(ctx, 0.25, () => { ctx.strokeStyle = GREEN; ctx.lineWidth = 1; line(ctx, 14, 22, 14, height - 40); });
-  // left column
-  const L = 28;
-  drawText(ctx, 'ROKID  ·  3DoF', L, 30, 10, GREEN, 0.45);
-  drawText(ctx, GAME_NAME, L - 1, 70, 36, GREEN, 0.22);
-  drawText(ctx, GAME_NAME, L + 1, 70, 36, GREEN, 0.22);
-  drawText(ctx, GAME_NAME, L, 70, 36, GREEN, 1);
-  drawText(ctx, GAME_TAGLINE, L + 2, 102, 13, GREEN, 0.7);
-  withAlpha(ctx, 0.5, () => { ctx.strokeStyle = GREEN; ctx.lineWidth = 1; line(ctx, L, 118, L + 186, 118); });
-  const rows = [
-    ['head', '小幅转头瞄准，自动开火'],
-    ['tap', '轻拍镜腿，脉冲清场'],
-    ['heart', '击杀回血，守住防线'],
-  ];
-  rows.forEach(([icon, text], i) => {
-    const y = 142 + i * 26;
-    const ix = L + 8;
-    withAlpha(ctx, 0.9, () => {
-      ctx.strokeStyle = GREEN; ctx.fillStyle = GREEN; ctx.lineWidth = 1.3;
-      if (icon === 'head') {
-        circle(ctx, ix, y, 6, null, GREEN, 1.3);
-        line(ctx, ix - 13, y, ix - 9, y - 3); line(ctx, ix - 13, y, ix - 9, y + 3);
-        line(ctx, ix + 13, y, ix + 9, y - 3); line(ctx, ix + 13, y, ix + 9, y + 3);
-      } else if (icon === 'tap') {
-        // glasses outline with a tap ripple on the temple
-        rectStroke(ctx, ix - 11, y - 4, 9, 7); rectStroke(ctx, ix + 2, y - 4, 9, 7);
-        line(ctx, ix + 11, y - 2, ix + 15, y - 2);
-        withAlpha(ctx, 0.6 + 0.4 * Math.sin(T * 4), () => circle(ctx, ix + 15, y - 2, 3, null, WHITE, 1));
-      } else {
-        heartPath(ctx, ix, y + 1, 13); ctx.fill();
-      }
-    });
-    drawText(ctx, text, L + 30, y, 13, GREEN, 0.9);
-  });
-  // start button
-  const bx = L, by = 232, bw = 170, bh = 34;
+  ctx.fillRect(0, 0, 232, height);
+  for (let i = 0; i < 5; i += 1) { ctx.globalAlpha = base * (1 - i / 5); ctx.fillRect(232 + i * 5, 0, 5, height); }
+  ctx.globalAlpha = base;
+  const L = 24;
+  drawText(ctx, 'ROKID  ·  3DoF', L, 24, 10, GREEN, 0.45);
+  drawText(ctx, GAME_NAME, L - 1, 56, 32, GREEN, 0.22);
+  drawText(ctx, GAME_NAME, L + 1, 56, 32, GREEN, 0.22);
+  drawText(ctx, GAME_NAME, L, 56, 32, GREEN, 1);
+  drawText(ctx, GAME_TAGLINE, L + 2, 84, 12, GREEN, 0.7);
+  ctx.globalAlpha = base * 0.5; ctx.strokeStyle = GREEN; ctx.lineWidth = 1; line(ctx, L, 98, L + 186, 98); ctx.globalAlpha = base;
+
+  const menu = opts.menu || { items: [{ id: 'start', label: '开始游戏', sub: '' }], index: 0 };
+  const rowH = 32, top = 112, bw = 192;
   const pulse = 0.7 + 0.3 * Math.sin(T * 3.4);
-  withAlpha(ctx, 0.12 * pulse, () => { ctx.fillStyle = GREEN; ctx.fillRect(bx, by, bw, bh); });
-  withAlpha(ctx, 0.9, () => {
-    ctx.strokeStyle = GREEN; ctx.lineWidth = 1.5;
-    const c = 8;
-    for (const [x, y, sx, sy] of [[bx, by, 1, 1], [bx + bw, by, -1, 1], [bx, by + bh, 1, -1], [bx + bw, by + bh, -1, -1]]) {
-      line(ctx, x, y, x + sx * c, y); line(ctx, x, y, x, y + sy * c);
+  menu.items.forEach((item, i) => {
+    const y = top + i * rowH;
+    const on = i === menu.index;
+    if (on) {
+      ctx.globalAlpha = base * 0.12 * (0.8 + 0.2 * pulse); ctx.fillStyle = GREEN; ctx.fillRect(L - 6, y, bw, rowH - 6);
+      ctx.globalAlpha = base * 0.95; ctx.strokeStyle = GREEN; ctx.lineWidth = 1.5;
+      const c = 6, x0 = L - 6, x1 = L - 6 + bw, y0 = y, y1 = y + rowH - 6;
+      ctx.beginPath();
+      ctx.moveTo(x0 + c, y0); ctx.lineTo(x0, y0); ctx.lineTo(x0, y0 + c);
+      ctx.moveTo(x1 - c, y0); ctx.lineTo(x1, y0); ctx.lineTo(x1, y0 + c);
+      ctx.moveTo(x0 + c, y1); ctx.lineTo(x0, y1); ctx.lineTo(x0, y1 - c);
+      ctx.moveTo(x1 - c, y1); ctx.lineTo(x1, y1); ctx.lineTo(x1, y1 - c);
+      ctx.stroke();
+      // pointer chevron
+      ctx.strokeStyle = WHITE; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(L, y + 7); ctx.lineTo(L + 5, y + 13); ctx.lineTo(L, y + 19); ctx.stroke();
+      ctx.globalAlpha = base;
     }
+    drawText(ctx, item.label, L + 14, y + 13, on ? 15 : 14, on ? WHITE : GREEN, on ? 1 : 0.62);
+    if (item.sub) drawTextRight(ctx, item.sub, L - 6 + bw - 8, y + 13, 10, GREEN, on ? 0.85 : 0.45);
   });
-  drawTextCentered(ctx, '轻拍开始', bx + bw / 2, by + bh / 2, 18, WHITE, pulse);
-  if (opts.firstRun) drawText(ctx, '首次游玩：先做 20 秒灵敏度测试', L, by + bh + 16, 10, GREEN, 0.65);
-  else if (opts.sens) drawText(ctx, `灵敏度 ${Number(opts.sens.yaw).toFixed(2)}×`, L, by + bh + 16, 10, GREEN, 0.5);
+  const note = opts.account && opts.account.message ? opts.account.message : (opts.firstRun ? '首次游玩：先做 20 秒灵敏度测试' : '');
+  if (note) drawText(ctx, String(note).slice(0, 22), L - 2, top + menu.items.length * rowH + 4, 10, GREEN, 0.6);
 
-  // top-right: best + medals
+  // ---- top right: account badge + best score
+  const acc = opts.account || {};
+  const ax = 258, ay = 22;
+  ctx.fillStyle = '#000000'; ctx.fillRect(ax - 6, 6, width - ax, 34);
+  circle(ctx, ax + 8, ay, 9, null, acc.signedIn ? GREEN : GREEN_DIM, 1.4);
+  if (acc.signedIn) drawTextCentered(ctx, String(acc.name || '玩').slice(0, 1), ax + 8, ay, 10, WHITE, 0.95);
+  else { ctx.globalAlpha = base * 0.6; circle(ctx, ax + 8, ay - 2, 3, null, GREEN, 1); ctx.beginPath(); ctx.arc(ax + 8, ay + 7, 5, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke(); ctx.globalAlpha = base; }
+  drawText(ctx, acc.loading ? '登录中…' : acc.signedIn ? String(acc.name).slice(0, 8) : '未登录', ax + 22, ay - 5, 11, GREEN, acc.signedIn ? 0.95 : 0.6);
+  drawText(ctx, acc.signedIn ? (acc.provider === 'rokid' ? 'Rokid 账号' : '本地账号') : '登录后上传成绩', ax + 22, ay + 9, 9, GREEN, 0.45);
   if (game.best > 0) {
     const txt = String(game.best);
-    drawText(ctx, '最高', width - 24 - pixelTextWidth(txt, 2) - 30, 24, 10, GREEN, 0.5);
-    drawPixelText(ctx, txt, width - 24 - pixelTextWidth(txt, 2), 17, 2, GREEN);
+    drawPixelText(ctx, txt, width - 16 - pixelTextWidth(txt, 2), ay - 7, 2, GREEN);
+    drawTextRight(ctx, '最高', width - 20 - pixelTextWidth(txt, 2), ay, 9, GREEN, 0.5);
   }
-  if (opts.medalCount) drawTextRight(ctx, `勋章 ${opts.medalCount.unlocked} / ${opts.medalCount.total}`, width - 24, 44, 10, GREEN, 0.55);
-  // footer on its own clean strip
+
+  // ---- bottom right: leaderboard card (top 3 + my rank)
+  const bx = 252, by = 188, cw = width - bx - 12, ch = 124;
+  ctx.fillStyle = '#000000'; ctx.fillRect(bx, by, cw, ch);
+  ctx.globalAlpha = base * 0.45; ctx.strokeStyle = GREEN; ctx.lineWidth = 1; rectStroke(ctx, bx, by, cw, ch); ctx.globalAlpha = base;
+  const bp = opts.boardPreview || {};
+  drawText(ctx, '排行榜', bx + 10, by + 14, 12, GREEN, 0.95);
+  drawTextRight(ctx, bp.online ? '在线' : '本机', bx + cw - 10, by + 14, 9, GREEN, 0.5);
+  ctx.globalAlpha = base * 0.3; line(ctx, bx + 8, by + 26, bx + cw - 8, by + 26); ctx.globalAlpha = base;
+  const rows = (bp.entries || []).slice(0, 3);
+  if (bp.loading && !rows.length) drawTextCentered(ctx, '加载中…', bx + cw / 2, by + 60, 11, GREEN, 0.6);
+  else if (!rows.length) drawTextCentered(ctx, '还没有成绩 · 打一局上榜', bx + cw / 2, by + 60, 11, GREEN, 0.6);
+  rows.forEach((r, i) => {
+    const y = by + 42 + i * 20;
+    const self = !!r.self && bp.online;
+    drawText(ctx, `${r.rank ?? i + 1}`, bx + 12, y, 11, i === 0 ? WHITE : GREEN, 0.9);
+    drawText(ctx, String(r.name || '玩家').slice(0, 7), bx + 30, y, 11, GREEN, self ? 1 : 0.75);
+    drawTextRight(ctx, String(r.score ?? 0), bx + cw - 10, y, 11, GREEN, 0.9);
+  });
+  const me = bp.me;
+  const foot = me && me.rank ? `我的最佳 第 ${me.rank} 名 · ${me.score}` : acc.signedIn ? '打一局，成绩自动上传' : '选择「登录 Rokid 账号」上榜';
+  drawText(ctx, foot, bx + 10, by + ch - 12, 9, GREEN, 0.55);
+
+  // ---- footer
   ctx.fillStyle = '#000000';
-  ctx.fillRect(0, height - 26, width, 26);
-  drawTextCentered(ctx, '前后滑动：排行榜 · 勋章 · 灵敏度', width / 2, height - 14, 10, GREEN, 0.45);
-  if (opts.status) drawTextRight(ctx, opts.status, width - 12, height - 30, 9, GREEN, 0.35);
+  ctx.fillRect(0, height - 18, width, 18);
+  drawTextCentered(ctx, '前后滑动选择 · 轻拍确认', width / 2, height - 9, 10, GREEN, 0.5);
 }
 
 // -------------------------------------------------------------------- api ----
@@ -1211,6 +1291,7 @@ export function draw(ctx, game, options = {}) {
   const basis = cameraBasis(game.yaw, game.pitch);
   const style = opts.style || RENDER_STYLE;
   LOW_FX = !!opts.lowFx;
+  DETAIL = QUALITY[opts.quality === 0 || opts.quality === 1 ? opts.quality : 2];
   ctx.globalAlpha = 1;
   ctx.fillStyle = '#000000';
   ctx.fillRect(0, 0, view.width, view.height);
@@ -1221,13 +1302,14 @@ export function draw(ctx, game, options = {}) {
     drawCity(ctx, game, view, basis);
     drawGround(ctx, game, view, basis);
   };
-  if (opts.board) { world(); drawLeaderboard(ctx, { ...opts.board, time: game.t }, view); return; }
-  if (opts.medals) { world(); drawMedals(ctx, view, opts.medals, opts.sprites || null); return; }
+  // text-heavy screens sit on a plain star field: readable, and cheap to draw
+  if (opts.board) { drawSky(ctx, game, view, basis); drawLeaderboard(ctx, { ...opts.board, time: game.t }, view); return; }
+  if (opts.medals) { drawSky(ctx, game, view, basis); drawMedals(ctx, view, opts.medals, opts.sprites || null); return; }
   if (opts.sensitivity) { drawSky(ctx, game, view, basis); drawSensitivity(ctx, game, view, opts.sensitivity); return; }
   if (game.phase === 'ready' && !opts.tutorial && !opts.calibrating && !opts.overlayOnly) { drawHome(ctx, game, view, opts); return; }
 
   if (!opts.overlayOnly) {
-    const lock = game.phase === 'playing' ? game.targetUnderCrosshair() : null;
+    const lock = game.phase === 'playing' ? (game.lock !== undefined ? game.lock : game.targetUnderCrosshair()) : null;
     const showHud = opts.hud !== false;
     const cleanScene = game.phase !== 'playing' || opts.paused || opts.calibrating;
     world();

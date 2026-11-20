@@ -10,7 +10,8 @@
 //   faces  – translucent hologram panels (very low alpha fill)
 //   cores  – glowing energy points { i, r, pulse }
 //
-// info = { hp, maxHp, urgency (0 far … 1 at the ring), lod (0 full, 1 far) }
+// info = { hp, maxHp, urgency (0 far … 1 at the ring),
+//          lod (0 full, 1 outline ~30 segments, 2 silhouette ~10–20 segments) }
 
 export function rotateX([x, y, z], a) {
   const c = Math.cos(a);
@@ -67,7 +68,8 @@ function drone(t, phase, info) {
   const rgt = m.v([0.09, 0, 0.02]);
   const eq = [top, rgt, bot, lft];
   m.chain(eq, 'edges', true);
-  for (const e of eq) { m.edges.push([nose, e]); m.edges.push([tail, e]); }
+  if (lod < 2) for (const e of eq) { m.edges.push([nose, e]); m.edges.push([tail, e]); }
+  else m.edges.push([nose, tail]);
   for (let i = 0; i < 4; i += 1) {
     m.faces.push([nose, eq[i], eq[(i + 1) % 4]]);
     m.faces.push([tail, eq[i], eq[(i + 1) % 4]]);
@@ -81,7 +83,9 @@ function drone(t, phase, info) {
       [0.07, 0.02, 0.08], [0.24, 0.06, 0.16], [0.46, 0.05, 0.12], [0.6, 0.02, 0.0],
       [0.5, 0.0, -0.08], [0.4, 0.0, -0.03], [0.3, 0.0, -0.11], [0.18, 0.0, -0.07], [0.07, 0.0, -0.1],
     ];
-    const ids = outline.map(([x, y, z]) => {
+    // far away the scalloped edge collapses to a 5-point leaf
+    const pts = lod ? [outline[0], outline[2], outline[3], outline[4], outline[8]] : outline;
+    const ids = pts.map(([x, y, z]) => {
       const p = rotateZ([x * scale, y, z * scale + zOff], flap);
       return m.v([p[0] * side, p[1], p[2]]);
     });
@@ -95,9 +99,11 @@ function drone(t, phase, info) {
   };
   wing(1, 1, 0, 0.55 * beat + 0.12);
   wing(-1, 1, 0, -(0.55 * beat + 0.12));
-  const hind = Math.sin(t * 9 + phase - 0.9);
-  wing(1, 0.62, -0.12, 0.45 * hind + 0.05);
-  wing(-1, 0.62, -0.12, -(0.45 * hind + 0.05));
+  if (lod < 2) {
+    const hind = Math.sin(t * 9 + phase - 0.9);
+    wing(1, 0.62, -0.12, 0.45 * hind + 0.05);
+    wing(-1, 0.62, -0.12, -(0.45 * hind + 0.05));
+  }
 
   if (!lod) {
     // antennae
@@ -130,15 +136,18 @@ function barrel(t, phase, info) {
   const throb = 0.5 + 0.5 * Math.sin(t * rate + phase);
   m.cores.push({ i: m.v([0, 0, 0]), r: 0.15 + 0.03 * throb, pulse: rate });
   // inner shell: two crossed circles
-  m.ring(lod ? 6 : 10, (a) => [Math.cos(a) * 0.13, Math.sin(a) * 0.13, 0], lod ? 'edges' : 'faint');
-  if (!lod) m.ring(10, (a) => [0, Math.sin(a) * 0.13, Math.cos(a) * 0.13], 'faint');
-  // gyroscope cage
-  const n = lod ? 10 : 16;
-  const rings = [
+  if (!lod) {
+    m.ring(10, (a) => [Math.cos(a) * 0.13, Math.sin(a) * 0.13, 0], 'faint');
+    m.ring(10, (a) => [0, Math.sin(a) * 0.13, Math.cos(a) * 0.13], 'faint');
+  }
+  // gyroscope cage (two rings, coarser, at a distance)
+  const n = lod === 2 ? 6 : lod ? 8 : 16;
+  const allRings = [
     { tilt: 0, spin: t * 1.7 + phase, r: 0.33 },
     { tilt: 1.05, spin: -t * 1.3 + phase, r: 0.3 },
     { tilt: -1.05, spin: t * 1.1 + phase * 0.5, r: 0.27 },
   ];
+  const rings = lod === 2 ? allRings.slice(0, 2) : allRings;
   for (const ring of rings) {
     m.ring(n, (a) => {
       let p = [Math.cos(a) * ring.r, 0, Math.sin(a) * ring.r];
@@ -173,6 +182,15 @@ function blocker(t, phase, info) {
   const R1 = 0.5 * breathe;
   const lost = Math.max(0, maxHp - hp); // plates knocked out
   const broken = new Set(lost >= 1 ? [1, 4] : []);
+  if (lod === 2) {
+    // silhouette: the outer hexagon (with gaps where plates broke) + the pylon
+    const hex = [];
+    for (let k = 0; k < 6; k += 1) hex.push(m.v([Math.cos((k / 6) * TAU + Math.PI / 2 - TAU / 12) * R1, Math.sin((k / 6) * TAU + Math.PI / 2 - TAU / 12) * R1 + 0.05, z]));
+    for (let k = 0; k < 6; k += 1) if (!broken.has(k)) m.edges.push([hex[k], hex[(k + 1) % 6]]);
+    m.edges.push([m.v([0, 0.3, -0.12]), m.v([0, -0.4, -0.12])]);
+    m.cores.push({ i: m.v([0, 0.05, z + 0.05]), r: 0.05, pulse: 4 });
+    return m;
+  }
   for (let k = 0; k < 6; k += 1) {
     if (broken.has(k)) continue;
     const c = (k / 6) * TAU + Math.PI / 2;
@@ -237,20 +255,25 @@ function armor(t, phase, info) {
   const m = makeBuilder();
   const lod = info.lod || 0;
   const hp = info.hp ?? 3;
-  const n = lod ? 6 : 8;
+  const n = lod === 2 ? 5 : lod ? 6 : 8;
   const bodyY = 0.02 + 0.015 * Math.sin(t * 6 + phase);
-  // dome: three latitude rings + meridians
-  const lat = [[0.34, 0], [0.29, 0.13], [0.17, 0.24]];
-  const rings = lat.map(([r, y]) => m.ring(n, (a) => [Math.cos(a) * r, y + bodyY, Math.sin(a) * r]));
+  // dome: latitude rings + meridians (fewer at a distance)
+  const lat = lod ? [[0.34, 0], [0.2, 0.22]] : [[0.34, 0], [0.29, 0.13], [0.17, 0.24]];
+  const rings = lat.map(([r, y], li) => (lod === 2 && li > 0 ? null : m.ring(n, (a) => [Math.cos(a) * r, y + bodyY, Math.sin(a) * r])));
   const apex = m.v([0, 0.28 + bodyY, 0]);
   for (let i = 0; i < n; i += 1) {
-    m.chain([rings[0][i], rings[1][i], rings[2][i], apex], 'edges');
+    const chain = [rings[0][i]];
+    for (let li = 1; li < rings.length; li += 1) if (rings[li]) chain.push(rings[li][i]);
+    chain.push(apex);
+    m.chain(chain, 'edges');
     const j = (i + 1) % n;
-    if (i % 2 === 0) m.faces.push([rings[0][i], rings[0][j], rings[1][j], rings[1][i]]);
+    if (!lod && i % 2 === 0) m.faces.push([rings[0][i], rings[0][j], rings[1][j], rings[1][i]]);
   }
   // belly plate
-  const belly = m.ring(n, (a) => [Math.cos(a) * 0.24, -0.08 + bodyY, Math.sin(a) * 0.24], lod ? 'edges' : 'faint');
-  if (!lod) for (let i = 0; i < n; i += 2) m.faint.push([belly[i], rings[0][i]]);
+  if (!lod) {
+    const belly = m.ring(n, (a) => [Math.cos(a) * 0.24, -0.08 + bodyY, Math.sin(a) * 0.24], 'faint');
+    for (let i = 0; i < n; i += 2) m.faint.push([belly[i], rings[0][i]]);
+  }
   // scanning eye band on the front (+z)
   const scan = Math.sin(t * 2.1 + phase) * 0.7;
   const band = [];
@@ -280,8 +303,9 @@ function armor(t, phase, info) {
     const ang = (side > 0 ? 0 : Math.PI) + row * 0.55 * -side;
     const dir = [Math.cos(ang), Math.sin(ang)];
     const hip = m.v([dir[0] * 0.3, 0.02 + bodyY, dir[1] * 0.3 + row * 0.04]);
-    const knee = m.v([dir[0] * 0.55, 0.24 + bodyY + lift * 0.5, dir[1] * 0.55 + swing * 0.5]);
     const foot = m.v([dir[0] * 0.72, -0.46 + lift, dir[1] * 0.72 + swing]);
+    if (lod === 2) { m.edges.push([hip, foot]); continue; }
+    const knee = m.v([dir[0] * 0.55, 0.24 + bodyY + lift * 0.5, dir[1] * 0.55 + swing * 0.5]);
     m.chain([hip, knee, foot], 'edges');
     if (!lod) {
       const toe = m.v([dir[0] * 0.8, -0.48 + lift, dir[1] * 0.8 + swing]);

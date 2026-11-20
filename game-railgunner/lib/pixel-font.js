@@ -62,26 +62,44 @@ export function pixelTextWidth(text, scale = 1) {
 }
 
 /** Draw pixel text with its top-left at (x, y). `scale` is the pixel size. */
+// Each glyph is cached as horizontal runs [col, row, length], so a digit
+// costs a handful of fillRect calls instead of one per pixel.
+const RUNS = new Map();
+function glyphRuns(ch) {
+  let runs = RUNS.get(ch);
+  if (runs) return runs;
+  runs = [];
+  const rows = glyph(ch);
+  for (let r = 0; r < ROWS; r += 1) {
+    const row = rows[r] || '';
+    let c = 0;
+    while (c < COLS) {
+      if (row[c] !== '1') { c += 1; continue; }
+      const start = c;
+      while (c < COLS && row[c] === '1') c += 1;
+      runs.push([start, r, c - start]);
+    }
+  }
+  RUNS.set(ch, runs);
+  return runs;
+}
+
 export function drawPixelText(ctx, text, x, y, scale, color, alpha = 1) {
   const s = Math.max(1, Math.floor(scale));
   const prevAlpha = ctx.globalAlpha;
-  ctx.globalAlpha = alpha;
+  ctx.globalAlpha = prevAlpha * alpha;
   ctx.fillStyle = color;
   const chars = String(text);
   for (let i = 0; i < chars.length; i += 1) {
-    const rows = glyph(chars[i]);
+    const runs = glyphRuns(chars[i]);
     const ox = x + i * (COLS + 1) * s;
-    for (let r = 0; r < ROWS; r += 1) {
-      const row = rows[r] || '';
-      for (let c = 0; c < COLS; c += 1) {
-        if (row[c] === '1') ctx.fillRect(ox + c * s, y + r * s, s, s);
-      }
+    for (let k = 0; k < runs.length; k += 1) {
+      const run = runs[k];
+      ctx.fillRect(ox + run[0] * s, y + run[1] * s, run[2] * s, s);
     }
   }
   ctx.globalAlpha = prevAlpha;
 }
-
-/** Centered pixel text, returns width. */
 export function drawPixelTextCentered(ctx, text, cx, y, scale, color, alpha = 1) {
   const w = pixelTextWidth(text, scale);
   drawPixelText(ctx, text, Math.round(cx - w / 2), y, scale, color, alpha);

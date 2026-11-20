@@ -31,7 +31,7 @@ async function harness() {
   page.onLoad({ skipTutorial: '1' });
   page.sensStored = true;
   page.onShow();
-  if (page.timer !== null) { clearTimeout(page.timer); page.timer = null; }
+  page.cancelFrame();
   page.base = [0, 0, 0, 1];
   page.latest = [0, 0, 0, 1];
   return { page, reading: () => listeners.reading?.(), get sensor() { return sensor; } };
@@ -141,19 +141,101 @@ test('swipe pauses a run, a second swipe recalibrates, a tap resumes', async () 
   } finally { close(page); }
 });
 
-test('swipes on the title screen page through the menus; Back is never taken', async () => {
+test('home menu: swipes move the highlight (wrapping), tap opens it, swipe goes back home; Back is never taken', async () => {
   const { page } = await harness();
   try {
     let prevented = false;
     page.onKeyUp({ code: 'Backspace', preventDefault() { prevented = true; } });
     assert.equal(prevented, false);
-    page.onSwipe();
+    const ids = page.menuItems().map((m) => m.id);
+    assert.deepEqual(ids, ['start', 'board', 'account', 'medals', 'sens']);
+    assert.equal(page.menuIndex, 0);
+    page.onKeyUp({ code: 'ArrowDown', preventDefault() {} });
+    assert.equal(page.menuIndex, 1);
+    page.onKeyUp({ code: 'ArrowUp', preventDefault() {} });
+    page.onKeyUp({ code: 'ArrowUp', preventDefault() {} });
+    assert.equal(page.menuIndex, 4, 'wraps to the last item');
+    page.menuIndex = 1;
+    page.onKeyUp({ code: 'GlobalHook', preventDefault() {} });
     assert.equal(page.screen, 'board');
-    page.onSwipe();
+    page.onKeyUp({ code: 'ArrowDown', preventDefault() {} });
+    assert.equal(page.screen, 'game', 'swipe returns home');
+    assert.equal(page.game.phase, 'ready');
+    page.menuIndex = 3;
+    await wait(260);
+    page.onKeyUp({ code: 'GlobalHook', preventDefault() {} });
     assert.equal(page.screen, 'medals');
-    page.onSwipe();
+    await wait(260);
+    page.onKeyUp({ code: 'GlobalHook', preventDefault() {} });
+    assert.equal(page.screen, 'game', 'tap also leaves the medal wall');
+    page.menuIndex = 4;
+    await wait(260);
+    page.onKeyUp({ code: 'GlobalHook', preventDefault() {} });
     assert.equal(page.screen, 'sens');
   } finally { close(page); }
+});
+
+test('login from the home menu reads the account and shows it on the home screen', async () => {
+  const { page } = await harness();
+  try {
+    page.auth.logout();
+    page.menuIndex = 2;
+    assert.equal(page.menuItems()[2].label, '登录 Rokid 账号');
+    page.onKeyUp({ code: 'GlobalHook', preventDefault() {} });
+    for (let i = 0; i < 50 && page.loggingIn; i += 1) await wait(10);
+    assert.ok(page.auth.state.profile, 'profile read (local fallback without the Rokid host)');
+    assert.equal(page.menuItems()[2].label, '账号');
+    assert.ok(page.menuItems()[2].sub.length > 0, 'name shown next to the menu item');
+  } finally { close(page); }
+});
+
+test('the one-time account code is never written to storage', async () => {
+  const { createAuth } = await import(new URL('../lib/auth.js', import.meta.url).href);
+  const store = new Map();
+  const storage = { get: (k) => store.get(k) ?? null, set: (k, v) => store.set(k, v), remove: (k) => store.delete(k) };
+  const auth = createAuth(storage);
+  await auth.login();
+  const raw = [...store.values()].join(' ');
+  assert.ok(!/"code"/.test(raw) && !/"mobile"/.test(raw), raw);
+});
+
+test('result screen: tap plays again, swipe goes back to the home menu', async () => {
+  const { page } = await harness();
+  try {
+    page.needsTutorial = false;
+    page.onKeyUp({ code: 'GlobalHook', preventDefault() {} });
+    assert.equal(page.game.phase, 'playing');
+    page.game.phase = 'over';
+    page.lastPhase = 'over';
+    page.onKeyUp({ code: 'ArrowDown', preventDefault() {} });
+    assert.equal(page.game.phase, 'ready');
+    assert.equal(page.isHome(), true);
+  } finally { close(page); }
+});
+
+test('frame pacing: slow frames drop to 30 fps, then lower monster detail', async () => {
+  const { page } = await harness();
+  const prevRaf = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.cancelAnimationFrame = () => {};
+  try {
+    page.visible = true;
+    page.frameMs = 1000 / 60;
+    page.frame = () => { const end = Date.now() + 26; while (Date.now() < end) { /* busy */ } };
+    for (let i = 0; i < 40; i += 1) { page.timer = null; page.lastFrameAt = 0; page.qualitySince = 0; page.loop(); }
+    assert.equal(Math.round(page.frameMs), 33, 'fell back to 30 fps');
+    assert.ok(page.quality < 2, 'and reduced detail');
+    page.frame = () => {};
+    page.frameCost = 1;
+    page.fastSince = Date.now() - 5000;
+    page.timer = null; page.lastFrameAt = 0; page.loop();
+    assert.equal(Math.round(page.frameMs), 17, 'cheap frames go back to 60 fps');
+  } finally {
+    page.timer = null;
+    globalThis.requestAnimationFrame = prevRaf;
+    delete globalThis.cancelAnimationFrame;
+    close(page);
+  }
 });
 
 test('no voice, nod or shake handlers remain', async () => {

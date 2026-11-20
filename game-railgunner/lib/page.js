@@ -28,7 +28,19 @@ function makeStorage() {
   return { get: (k) => mem.get(k) ?? null, set: (k, v) => mem.set(k, v), remove: (k) => mem.delete(k) };
 }
 
-const FRAME_MS = 33;
+// Frame pacing. With requestAnimationFrame (AIUI runtime 0.14+) the game aims
+// for 60 fps and drops to a steady 30 fps when a frame costs too much; without
+// it, a 30 fps timer. Static screens (leaderboard, medals) only redraw when
+// something changed.
+export const FRAME_FAST_MS = 1000 / 60;
+export const FRAME_SLOW_MS = 1000 / 30;
+const SLOW_IF_AVG_MS = 9;   // average JS time per frame above this -> 30 fps
+const FAST_IF_AVG_MS = 4.5; // ...and below this for 4 s -> back to 60 fps
+const STATIC_MS = 250;      // idle redraw rate for static screens
+const LOWER_Q_IF_AVG_MS = 20; // even at 30 fps a frame costs more than this -> less monster detail
+const RAISE_Q_IF_AVG_MS = 8;
+const raf = () => (typeof globalThis.requestAnimationFrame === 'function' ? globalThis.requestAnimationFrame : null);
+const caf = () => (typeof globalThis.cancelAnimationFrame === 'function' ? globalThis.cancelAnimationFrame : null);
 const now = () => Date.now();
 
 const DEV_CAPTURE = false; // set true only for on-device capture runs
@@ -56,7 +68,15 @@ export function createRailGunner() {
       this.readingAt = 0;
       this.lastYaw = 0;
       this.look = { yaw: 0, pitch: 0, roll: 0 };
-      this.timer = null;
+      this.timer = null;      // pending frame: { raf } or { timeout }
+      this.menuIndex = 0;
+      this.frameMs = raf() ? FRAME_FAST_MS : FRAME_SLOW_MS;
+      this.frameCost = 0;     // moving average of JS time per frame (ms)
+      this.fastSince = 0;
+      this.quality = 2;       // monster detail budget: 2 high, 1 medium, 0 low
+      this.qualitySince = 0;
+      this.lastFrameAt = 0;
+      this.dirty = true;
       this.status = '';
       this.calibrationAt = 0;
       this.paused = false;
@@ -115,6 +135,9 @@ export function createRailGunner() {
         this.ctx = wx.createCanvasContext('scene');
         this.paint();
         this.loadSprites();
+        this.refreshBoard(); // the home screen shows the top 3 right away
+        // signed in before: refresh the account quietly (new one-time code, new rank)
+        if (this.auth.state.profile && this.auth.state.provider === 'rokid') this.doLogin({ silent: true });
         if (this.devAutostart) {
           setTimeout(() => {
             if (this.game.phase === 'ready') this.beginRun();
@@ -165,6 +188,7 @@ export function createRailGunner() {
       if (this.visible) return;
       this.visible = true;
       this.last = now();
+      this.lastFrameAt = 0;
       this.startSensor();
       this.loop();
     },
@@ -284,6 +308,53 @@ export function createRailGunner() {
       this.paint();
     },
 
+    // ---------------------------------------------------------- home menu --
+
+    menuItems() {
+      const p = this.auth.state.profile;
+      const me = this.board.me;
+      return [
+        { id: 'start', label: '开始游戏', sub: (!this.sensStored || this.needsTutorial) ? '首次先测灵敏度' : '' },
+        { id: 'board', label: '排行榜', sub: me && me.rank ? `第 ${me.rank} 名` : '' },
+        { id: 'account', label: p ? '账号' : '登录 Rokid 账号', sub: this.loggingIn ? '登录中…' : (p ? String(p.userName || '玩家').slice(0, 6) : '') },
+        { id: 'medals', label: '勋章', sub: `${this.medals.length} / ${MEDALS.length}` },
+        { id: 'sens', label: '灵敏度', sub: `${Number(this.sens.yaw).toFixed(2)}×` },
+      ];
+    },
+
+    isHome() {
+      return this.screen === 'game' && this.game.phase === 'ready' && !(this.tutorial && this.tutorial.state.active) && !this.paused;
+    },
+
+    activateMenu() {
+      const item = this.menuItems()[this.menuIndex] || this.menuItems()[0];
+      this.sfx.play('calibrate');
+      if (item.id === 'start') {
+        if (!this.base) { this.status = '等待姿态数据'; this.paint(); return; }
+        this.pendingStart = true;
+        this.continueFirstRun();
+      } else if (item.id === 'board') {
+        this.screen = 'board';
+        this.refreshBoard();
+      } else if (item.id === 'account') {
+        this.doLogin();
+      } else if (item.id === 'medals') {
+        this.screen = 'medals';
+        this.medalView = medalSummary(this.medals);
+      } else if (item.id === 'sens') {
+        this.pendingStart = false; // retaking the test from the menu goes back home
+        this.startSensitivity();
+      }
+      this.paint();
+    },
+
+    goHome() {
+      if (this.game.phase === 'over') this.game.reset();
+      this.screen = 'game';
+      this.status = '';
+      this.paint();
+    },
+
     /** After each first-play step, move on to the next one, then start the run. */
     continueFirstRun() {
       if (!this.pendingStart) return;
@@ -302,25 +373,81 @@ export function createRailGunner() {
 
     // --------------------------------------------------------------- loop --
 
+    /** Schedule the next frame (rAF when the host has it, otherwise a timer). */
+    schedule(delay = 0) {
+      if (!this.visible || this.timer !== null) return;
+      const r = raf();
+      if (r && delay <= 0) {
+        this.timer = { raf: r(() => { this.timer = null; this.loop(); }) };
+      } else {
+        this.timer = { timeout: setTimeout(() => { this.timer = null; this.loop(); }, Math.max(0, delay)) };
+      }
+    },
+
+    cancelFrame() {
+      const tm = this.timer;
+      this.timer = null;
+      if (!tm) return;
+      if (tm.raf !== undefined && caf()) caf()(tm.raf);
+      if (tm.timeout !== undefined) clearTimeout(tm.timeout);
+    },
+
+    /** True on screens that don't animate: draw them only when they change. */
+    isStaticScreen() {
+      return this.screen === 'board' || this.screen === 'medals';
+    },
+
     loop() {
       if (!this.visible) return;
       const t = now();
+      const usingRaf = !!raf();
+      // pace: under rAF skip host frames until our interval has passed
+      const interval = this.isStaticScreen() ? STATIC_MS : this.frameMs;
+      if (this.lastFrameAt && t - this.lastFrameAt < interval - 2 && !(this.isStaticScreen() && this.dirty)) {
+        this.schedule(usingRaf && !this.isStaticScreen() ? 0 : interval - (t - this.lastFrameAt));
+        return;
+      }
+      this.lastFrameAt = t;
+      this.frame(t);
+      // adapt the frame rate to what this device can actually sustain
+      const cost = now() - t;
+      this.frameCost = this.frameCost ? this.frameCost * 0.92 + cost * 0.08 : cost;
+      if (usingRaf && !this.isStaticScreen()) {
+        if (this.frameMs === FRAME_FAST_MS && this.frameCost > SLOW_IF_AVG_MS) {
+          this.frameMs = FRAME_SLOW_MS;
+          this.fastSince = 0;
+        } else if (this.frameMs === FRAME_SLOW_MS && this.frameCost < FAST_IF_AVG_MS) {
+          if (!this.fastSince) this.fastSince = t;
+          else if (t - this.fastSince > 4000) { this.frameMs = FRAME_FAST_MS; this.fastSince = 0; }
+        } else this.fastSince = 0;
+      }
+      // still too slow at 30 fps: trade monster detail for smoothness
+      if (!this.isStaticScreen() && (this.frameMs === FRAME_SLOW_MS || !usingRaf)) {
+        if (this.frameCost > LOWER_Q_IF_AVG_MS && this.quality > 0 && t - this.qualitySince > 1500) {
+          this.quality -= 1; this.qualitySince = t;
+        } else if (this.frameCost < RAISE_Q_IF_AVG_MS && this.quality < 2 && t - this.qualitySince > 5000) {
+          this.quality += 1; this.qualitySince = t;
+        }
+      }
+      if (usingRaf && !this.isStaticScreen()) this.schedule(0);
+      else this.schedule((this.isStaticScreen() ? STATIC_MS : this.frameMs) - (now() - t));
+    },
+
+    frame(t) {
       const dt = Math.max(0, Math.min(0.1, (t - this.last) / 1000));
       this.last = t;
 
-      if (this.screen === 'board') {
-        this.game.update(0, {});
-        this.paint();
-        this.timer = setTimeout(() => { this.timer = null; this.loop(); }, Math.max(0, FRAME_MS - (now() - t)));
+      if (this.isStaticScreen()) {
+        this.game.update(dt, {}); // keeps time moving for blinking prompts
+        this.render();
         return;
       }
       if (this.screen === 'sens') {
         const raw = this.readRawLook();
         if (this.sensState) this.sensState.update({ pose: raw, dt });
         // camera stays still during calibration so the marker doesn't drift
-        this.game.update(0, {});
-        this.paint();
-        this.timer = setTimeout(() => { this.timer = null; this.loop(); }, Math.max(0, FRAME_MS - (now() - t)));
+        this.game.update(dt, {});
+        this.render();
         return;
       }
       const look = this.readLook();
@@ -355,18 +482,24 @@ export function createRailGunner() {
         this.lastPhase = 'over';
         this.submitRun();
       }
-      this.paint();
+      this.render();
       this.devFrameMs = this.devFrameMs * 0.9 + (now() - t) * 0.1;
       if (now() - this.devFpsAt >= 1000) {
         this.devFps = this.devFrames;
         this.devFrames = 0;
         this.devFpsAt = now();
-        if (DEV_CAPTURE) this.devInfo = `fps ${this.devFps} ${Math.round(this.devFrameMs)}ms sprites ${this.sprites ? Object.keys(this.sprites).length : 0} audio ${this.sfx.state()}`;
+        if (DEV_CAPTURE) this.devInfo = `fps ${this.devFps} ${this.devFrameMs.toFixed(1)}ms ${Math.round(1000 / this.frameMs)}Hz audio ${this.sfx.state()}`;
       }
-      this.timer = setTimeout(() => { this.timer = null; this.loop(); }, Math.max(0, FRAME_MS - (now() - t)));
     },
 
+    /** Ask for a redraw: the loop picks it up next frame (or draws now if it isn't running). */
     paint() {
+      this.dirty = true;
+      if (this.timer === null) this.render();
+    },
+
+    render() {
+      this.dirty = false;
       if (!this.ctx || !this.visible) return;
       draw(this.ctx, this.game, {
         status: this.status,
@@ -383,6 +516,16 @@ export function createRailGunner() {
         sens: this.sens,
         sprites: this.sprites,
         lowFx: true,
+        quality: this.quality,
+        menu: this.isHome() ? { items: this.menuItems(), index: this.menuIndex } : null,
+        account: {
+          signedIn: !!this.auth.state.profile,
+          name: this.auth.state.profile ? String(this.auth.state.profile.userName || '玩家') : '',
+          provider: this.auth.state.provider,
+          loading: !!this.loggingIn,
+          message: this.board.message || '',
+        },
+        boardPreview: this.board,
         devInfo: this.devInfo,
       });
       this.ctx.flush?.();
@@ -390,8 +533,7 @@ export function createRailGunner() {
 
     release() {
       this.visible = false;
-      if (this.timer !== null) clearTimeout(this.timer);
-      this.timer = null;
+      this.cancelFrame();
       this.stopSensor();
       try { this.sfx.stopMusic(); } catch { /* ignore */ }
     },
@@ -430,12 +572,13 @@ export function createRailGunner() {
         this.paint();
         return;
       }
-      if (this.screen === 'medals') { this.screen = 'game'; this.paint(); return; }
+      if (this.screen === 'medals') { this.goHome(); return; }
       if (this.screen === 'board') {
         if (!this.auth.state.profile) this.doLogin();
         else this.refreshBoard();
         return;
       }
+      if (this.isHome()) { this.activateMenu(); return; }
       if (this.paused) {
         this.paused = false;
         this.last = now();
@@ -445,7 +588,7 @@ export function createRailGunner() {
         return;
       }
       if (!this.base) { this.status = '等待姿态数据'; return; }
-      if (this.game.phase === 'ready' || this.game.phase === 'over') {
+      if (this.game.phase === 'over') {
         this.pendingStart = true;
         this.continueFirstRun();
       } else if (!this.game.pulse()) {
@@ -453,7 +596,7 @@ export function createRailGunner() {
       }
     },
 
-    onSwipe() {
+    onSwipe(dir = 1) {
       if (!this.visible) return;
       if (this.screen === 'sens') {
         if (this.sensState) this.sensState.skip();
@@ -477,26 +620,15 @@ export function createRailGunner() {
         }
         return;
       }
-      // title / result screens: page through board -> medals -> sensitivity -> back
-      if (this.screen === 'game') {
-        this.screen = 'board';
-        this.refreshBoard();
-        return;
-      }
-      if (this.screen === 'board') {
-        this.screen = 'medals';
-        this.medalView = medalSummary(this.medals);
+      // home: move the highlight; other screens: back to home
+      if (this.isHome()) {
+        const n = this.menuItems().length;
+        this.menuIndex = (this.menuIndex + (dir < 0 ? -1 : 1) + n) % n;
+        this.sfx.play('warn', dir < 0 ? -1 : 1); // the left/right tick doubles as a menu click
         this.paint();
         return;
       }
-      if (this.screen === 'medals') {
-        this.pendingStart = false; // retaking the test from the menu goes back home
-        this.startSensitivity();
-        return;
-      }
-      this.screen = 'game';
-      this.status = '';
-      this.paint();
+      this.goHome();
     },
 
     onKeyUp(event) {
@@ -506,7 +638,7 @@ export function createRailGunner() {
         this.onTap();
       } else if (code === 'ArrowUp' || code === 'ArrowDown') {
         if (event.preventDefault) event.preventDefault();
-        this.onSwipe(code === 'ArrowUp' ? -1 : 1);
+        this.onSwipe(code === 'ArrowUp' ? -1 : 1); // up = previous, down = next
       }
       // Backspace is left to the host: it exits the game cleanly.
     },
@@ -611,27 +743,30 @@ export function createRailGunner() {
         });
     },
 
-    doLogin() {
+    doLogin({ silent = false } = {}) {
       if (this.loggingIn) return;
       this.loggingIn = true;
-      this.board.message = '正在请求账号授权…';
+      if (!silent) this.board.message = '正在读取 Rokid 账号…';
       this.paint();
       this.auth.login()
         .then(async (profile) => {
           this.board.signedIn = true;
-          this.board.message = profile.notification ? String(profile.notification) : '';
-          if (this.lb.online) {
+          this.board.message = this.auth.state.message || '';
+          if (this.lb.online && profile.code) {
+            // the one-time code is exchanged straight away and then forgotten
             try {
               const res = await this.lb.login(profile);
-              this.board.message = res.dev ? '开发模式登录（未校验 Rokid 账号）' : '已登录 Rokid 账号';
+              this.board.message = res.dev ? '开发模式登录（未校验 Rokid 账号）' : `已登录 · ${String(profile.userName || '玩家').slice(0, 8)}`;
             } catch (err) {
-              this.board.message = `登录失败：${String(err.message || err).slice(0, 24)}`;
+              this.board.message = `上榜登录失败：${String(err.message || err).slice(0, 20)}`;
+            } finally {
+              profile.code = null;
             }
-          } else if (!this.board.message) {
-            this.board.message = '本地模式：配置服务器后才可上榜';
+          } else if (!this.lb.online && !this.board.message) {
+            this.board.message = `已登录 · ${String(profile.userName || '玩家').slice(0, 8)} · 本地榜`;
           }
         })
-        .catch((err) => { this.board.message = `授权失败：${String(err.message || err).slice(0, 24)}`; })
+        .catch((err) => { if (!silent) this.board.message = String(err.message || err).slice(0, 40); })
         .finally(() => {
           this.loggingIn = false;
           this.refreshBoard();

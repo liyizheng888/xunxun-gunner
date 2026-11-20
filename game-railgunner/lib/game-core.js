@@ -114,6 +114,7 @@ export function createGame(options = {}) {
     roll: 0,
     lean: 0, // kept at 0: the player cannot strafe in this mode
     neckStrain: 0, // seconds spent looking far off-centre
+    lock: null,    // enemy under the crosshair after the last update
     basis: cameraBasis(0, 0),
     objects: [],
     effects: [],
@@ -375,7 +376,7 @@ export function createGame(options = {}) {
   // ---------- weapons ----------
 
   const autoFire = () => {
-    const found = game.targetUnderCrosshair(ASSIST_PX);
+    const found = game.lock;
     if (!found) {
       game.autoCooldown = 0.06; // cheap re-check while sweeping
       return false;
@@ -472,7 +473,10 @@ export function createGame(options = {}) {
     }
     game.objects = game.objects.filter((o) => o.alive || game.t - (o.deadAt ?? game.t) < 0.3);
 
+    // one crosshair test per update, shared by auto-fire and the renderer
+    game.lock = game.phase === 'playing' ? game.targetUnderCrosshair(ASSIST_PX) : null;
     if (game.phase === 'playing' && game.autoCooldown <= 0) autoFire();
+    if (game.lock && !game.lock.object.alive) game.lock = null;
     return game;
   };
 

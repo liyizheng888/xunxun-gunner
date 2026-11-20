@@ -4,7 +4,8 @@
 
 > 2026-11-21 改版：原来的 270° 来袭范围转头幅度太大、容易脖子累，改为 ±30°（60°）的舒适范围；怪物全部重做。旧版轨道模式的开发记录保留在本文后半部分。
 
-![主页](output/front60-home.png)
+![主页：菜单、账号、排行榜](output/front60-home.png)
+![排行榜](output/front60-board.png)
 ![灵敏度测试：舒适转头幅度](output/front60-sens-reach.png)
 ![灵敏度测试结果](output/front60-sens-done.png)
 ![四种怪物](output/front60-monsters.png)
@@ -30,6 +31,33 @@
 ## 0.1 主页
 
 左侧信息栏（标题、三条玩法、轻拍开始按钮、首次游玩提示/当前灵敏度），右侧是**怪物展示台**：四种怪物每 4 秒轮换（扫描出场 → 碎裂退场），配名字和特点；背景是带条纹的落日、天际线和向前滚动的透视地面网格。左栏和底栏下方是"空白"（眼镜上黑色=不发光），地面线不会穿过文字。
+
+## 0.15 主页菜单、登录与排行榜
+
+主页左侧是**菜单**：开始游戏 / 排行榜 / 账号（未登录时显示"登录 Rokid 账号"）/ 勋章 / 灵敏度。**前后滑动移动高亮（循环），轻拍确认**；其它页面（排行榜、勋章、结算）前后滑动都是"返回主页"。右上角是账号徽标（昵称首字、昵称、Rokid 账号/本地账号）和最高分，右下角是**排行榜卡片**（前 3 名 + 我的最佳名次），中间保留怪物展示台。
+
+登录按 Rokid 文档《用户账号授权》实现（`lib/auth.js`）：
+
+1. `import { createOpenAPI } from 'open'` → `api.auth.checkUserAuth()`（只作提示，不当门禁）→ `api.account.getProfile()`，得到 `accountId`、`userName`、`headIcon`、一次性 `code`、`notification`。
+2. `notification` 非空时显示给玩家；没有 `accountId` 或报"用户票据失效"时提示去 Rokid AI App 授权 / 重新登录。
+3. 配置了排行榜服务器时，`code` **立刻**交给自己的服务器换取会话，然后在内存里清掉；服务器用 `developerSk` 调用 `https://rcs.rokid.com/metis/openApi/v1/checkAccountCode` 校验（`server/leaderboard.mjs`，`developerSk` 只放服务端环境变量）。
+4. 本地只保存 `accountId / userName / headIcon / provider`，**不保存 `code` 和手机号**（文档要求校验码不可缓存或复用）。
+5. 登录过的玩家下次打开会**自动静默刷新**账号和名次。
+
+上线前需要：在 AIUI Studio「构建与提审 → 权限依赖」勾选 **Rokid 账号信息** 并填写用途/协议；玩家在 Rokid AI App「主页 → 推荐设置 → 三方服务授权」中授权；排行榜服务器域名需在开发者后台报备并使用 HTTPS，填到 `lib/config.js` 的 `LEADERBOARD_ENDPOINT`。不配服务器时排行榜是**本机榜**，登录只用于显示昵称。
+
+## 0.16 性能
+
+目标：在眼镜上稳定不掉帧。改动：
+
+- **帧循环**：用 `requestAnimationFrame`（运行时 0.14+）代替 33ms 定时器；按实测每帧 JS 耗时自适应——平均 > 9ms 降到稳定 30fps，< 4.5ms 持续 4 秒再升回 60fps；没有 rAF 时用 30fps 定时器。`onHide` 取消待执行帧。
+- **自动画质**：30fps 下每帧仍 > 20ms 时逐级减少怪物细节（3 档），< 8ms 持续 5 秒再升回。
+- **怪物分级细节**：最近的 4 只（11 米内）完整全息；20 米内只画轮廓 + 高光 + 核心；更远只画剪影（每只 7–28 条线）。锁定目标至少是轮廓级。
+- **批量绘制**：天际线、星星、阴影/系绳、碎片都合并成少数几次描边；像素数字按行合并矩形；怪物投影改成单次旋转、复用数组，去掉逐帧闭包。
+- **静态页面**（排行榜、勋章）只在内容变化时重绘（否则 4fps 保活）；文字多的页面只画星空背景。
+- **准星判定**每次更新只算一次，自动开火和渲染共用。
+
+`npm run bench`（Node，16 只怪物同屏的最忙场景）：每帧 Canvas 调用 **约 4000 → 2400**（中档 1950、低档 1650），描边 187 → 112；主页约 450 次。真机 JS 引擎比 Node 慢得多，所以以调用次数为主要指标；真机上可把 `lib/page.js` 的 `DEV_CAPTURE` 打开，左上角会显示实际 fps / 每帧毫秒 / 当前 Hz。
 
 ## 0.2 雷达
 
@@ -110,7 +138,8 @@
 ## 7. 跑起来
 
 ```bash
-npm test                        # 64 个用例
+npm test                        # 68 个用例
+npm run bench                   # 每帧耗时与 Canvas 调用次数
 node tools/balance.mjs 30 60    # 机器人平衡测试：30 局，转头上限 60°/s
 node tools/snapshot.mjs home &&   # 也可用 home-first / sens-reach / sens-aim / sens-done / monsters
 node tools/snapshot.mjs monsters && python3 tools/render_preview.py output/scene-monsters.json output/monsters.png
