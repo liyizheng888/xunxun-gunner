@@ -128,6 +128,24 @@ export function createLeaderboard({
     }
   }
 
+  /** Cloud profile: best score, medals and lifetime stats for this account. */
+  async function fetchProfile() {
+    if (!online || !state.token) return null;
+    const data = await request('GET', '/api/profile', null, { Authorization: `Bearer ${state.token}` });
+    return data.profile || null;
+  }
+
+  /** Merge a local snapshot into the server profile and return the merged one. */
+  async function saveProfile(profile) {
+    if (!online || !state.token) return null;
+    const data = await request('POST', '/api/profile', {
+      best: asInt(profile.best, 10_000_000),
+      medals: Array.isArray(profile.medals) ? profile.medals.slice(0, 64) : [],
+      lifetime: profile.lifetime || {},
+    }, { Authorization: `Bearer ${state.token}` });
+    return data.profile || null;
+  }
+
   /** Top list; falls back to the local board when offline. */
   async function top(limit = 8) {
     if (online && state.token) {

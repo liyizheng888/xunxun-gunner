@@ -59,6 +59,62 @@ function persist() {
   fs.renameSync(tmp, DATA_FILE);
 }
 
+// --------------------------------------------------------- cloud profile --
+
+const LIFETIME_FIELDS = ['runs', 'kills', 'bestScore', 'bestCombo', 'pulses', 'timePlayed'];
+const LIMITS = { runs: 1_000_000, kills: 10_000_000, bestScore: 10_000_000, bestCombo: 1_000_000, pulses: 1_000_000, timePlayed: 1_000_000_000 };
+
+function emptyLifetime() {
+  return { runs: 0, kills: 0, bestScore: 0, bestCombo: 0, pulses: 0, timePlayed: 0 };
+}
+
+function normaliseLifetime(src) {
+  const life = emptyLifetime();
+  for (const k of LIFETIME_FIELDS) {
+    const v = Math.round(Number(src?.[k]) || 0);
+    life[k] = Math.min(LIMITS[k], Math.max(0, v));
+  }
+  return life;
+}
+
+function normaliseMedals(src) {
+  if (!Array.isArray(src)) return [];
+  const out = [];
+  for (const raw of src) {
+    const id = String(raw || '').slice(0, 32);
+    if (!/^[a-z0-9_]+$/.test(id) || out.includes(id)) continue;
+    out.push(id);
+    if (out.length >= 64) break;
+  }
+  return out;
+}
+
+function normaliseProfile(entry) {
+  return {
+    name: cleanName(entry?.name, '玩家'),
+    updatedAt: Number(entry?.updatedAt) || 0,
+    best: Math.min(10_000_000, Math.max(0, Math.round(Number(entry?.best) || 0))),
+    medals: normaliseMedals(entry?.medals),
+    lifetime: normaliseLifetime(entry?.lifetime),
+  };
+}
+
+function mergeProfile(existing, incoming) {
+  const a = normaliseProfile(existing);
+  const b = normaliseProfile(incoming);
+  const medals = [...a.medals];
+  for (const id of b.medals) if (!medals.includes(id)) medals.push(id);
+  const lifetime = emptyLifetime();
+  for (const k of LIFETIME_FIELDS) lifetime[k] = Math.max(a.lifetime[k], b.lifetime[k]);
+  return {
+    name: b.name || a.name,
+    updatedAt: Date.now(),
+    best: Math.max(a.best, b.best),
+    medals,
+    lifetime,
+  };
+}
+
 // ------------------------------------------------------------ rate limit --
 
 const hits = new Map();
@@ -175,10 +231,11 @@ async function handle(req, res) {
     }
 
     const name = cleanName(body.name, '玩家');
-    data.profiles[accountId] = { name, updatedAt: Date.now() };
+    const prev = normaliseProfile(data.profiles[accountId]);
+    data.profiles[accountId] = { ...prev, name, updatedAt: Date.now() };
     persist();
     const token = signToken(accountId, SECRET);
-    return send(res, 200, { token, dev, profile: { accountId, name } });
+    return send(res, 200, { token, dev, profile: { accountId, name, cloud: normaliseProfile(data.profiles[accountId]) } });
   }
 
   if (req.method === 'POST' && url.pathname === '/api/score') {
@@ -191,6 +248,12 @@ async function handle(req, res) {
 
     const name = data.profiles[accountId]?.name || '玩家';
     data.records = applyScore(data.records, { accountId, name, run: check.run });
+    const prof = normaliseProfile(data.profiles[accountId]);
+    prof.name = name;
+    prof.best = Math.max(prof.best, check.run.score || 0);
+    prof.lifetime.bestScore = Math.max(prof.lifetime.bestScore, check.run.score || 0);
+    prof.updatedAt = Date.now();
+    data.profiles[accountId] = prof;
     persist();
     const ranked = rankRecords(data.records, { mode: check.run.mode, limit: 10, accountId });
     const row = Object.values(data.records).find((r) => r.accountId === accountId && r.mode === check.run.mode);
@@ -201,6 +264,29 @@ async function handle(req, res) {
       best: row?.score ?? null,
       entries: ranked.entries,
     });
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/profile') {
+    const accountId = verifyToken(bearer(req), SECRET);
+    if (!accountId) return send(res, 401, { error: '登录已失效，请重新授权' });
+    const profile = normaliseProfile(data.profiles[accountId]);
+    return send(res, 200, { ok: true, profile });
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/profile') {
+    const accountId = verifyToken(bearer(req), SECRET);
+    if (!accountId) return send(res, 401, { error: '登录已失效，请重新授权' });
+    let body;
+    try { body = await readBody(req); } catch (err) { return send(res, 400, { error: err.message }); }
+    const merged = mergeProfile(data.profiles[accountId], {
+      name: data.profiles[accountId]?.name,
+      best: body.best,
+      medals: body.medals,
+      lifetime: body.lifetime,
+    });
+    data.profiles[accountId] = merged;
+    persist();
+    return send(res, 200, { ok: true, profile: normaliseProfile(merged) });
   }
 
   return send(res, 404, { error: 'not found' });

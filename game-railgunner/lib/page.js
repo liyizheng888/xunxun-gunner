@@ -70,6 +70,7 @@ export function createRailGunner() {
       this.look = { yaw: 0, pitch: 0, roll: 0 };
       this.timer = null;      // pending frame: { raf } or { timeout }
       this.menuIndex = 0;
+      this.templeTapTimer = null;
       this.frameMs = raf() ? FRAME_FAST_MS : FRAME_SLOW_MS;
       this.frameCost = 0;     // moving average of JS time per frame (ms)
       this.fastSince = 0;
@@ -135,6 +136,7 @@ export function createRailGunner() {
         this.ctx = wx.createCanvasContext('scene');
         this.paint();
         this.loadSprites();
+        if (this.lb.online && this.lb.token) this.syncCloudProfile();
         this.refreshBoard(); // the home screen shows the top 3 right away
         // signed in before: refresh the account quietly (new one-time code, new rank)
         if (this.auth.state.profile && this.auth.state.provider === 'rokid') this.doLogin({ silent: true });
@@ -533,6 +535,7 @@ export function createRailGunner() {
 
     release() {
       this.visible = false;
+      this.cancelTempleTap();
       this.cancelFrame();
       this.stopSensor();
       try { this.sfx.stopMusic(); } catch { /* ignore */ }
@@ -631,13 +634,39 @@ export function createRailGunner() {
       this.goHome();
     },
 
+    // A temple swipe arrives as GlobalHook followed by ArrowUp/ArrowDown within
+    // a couple of milliseconds, while a temple tap is GlobalHook (+Enter).
+    // GlobalHook alone is not enough to tell them apart, so wait a short beat:
+    // an arrow cancels the tap and becomes a swipe.
+    cancelTempleTap() {
+      if (this.templeTapTimer !== null) {
+        clearTimeout(this.templeTapTimer);
+        this.templeTapTimer = null;
+      }
+    },
+
+    scheduleTempleTap() {
+      this.cancelTempleTap();
+      this.templeTapTimer = setTimeout(() => {
+        this.templeTapTimer = null;
+        this.onTap();
+      }, 240);
+    },
+
     onKeyUp(event) {
       const code = event.code || event.key;
-      if (code === 'GlobalHook' || code === 'Enter') {
+      if (code === 'GlobalHook') {
         if (event.preventDefault) event.preventDefault();
+        this.scheduleTempleTap();
+      } else if (code === 'Enter') {
+        if (event.preventDefault) event.preventDefault();
+        // Enter is a real confirm (or the second half of a tap); never treat
+        // it as a swipe.
+        this.cancelTempleTap();
         this.onTap();
       } else if (code === 'ArrowUp' || code === 'ArrowDown') {
         if (event.preventDefault) event.preventDefault();
+        this.cancelTempleTap();
         this.onSwipe(code === 'ArrowUp' ? -1 : 1); // up = previous, down = next
       }
       // Backspace is left to the host: it exits the game cleanly.
@@ -688,6 +717,7 @@ export function createRailGunner() {
         if (VOICE_CALLOUTS) this.sfx.speak(`获得勋章 ${this.newMedals.join('、')}`);
       }
       try { this.storage.set('railgunner.lifetime.front60', JSON.stringify(this.lifetime)); } catch { /* ignore */ }
+      if (this.lb.online && this.lb.token) this.syncCloudProfile();
     },
 
     // ----------------------------------------------------------- feedback --
@@ -715,6 +745,7 @@ export function createRailGunner() {
               this.game.best = this.best;
               try { this.storage.set('railgunner.best.front60', String(this.best)); } catch { /* ignore */ }
             }
+            if (this.lb.online && this.lb.token) this.syncCloudProfile();
             break;
           default: break;
         }
@@ -769,8 +800,34 @@ export function createRailGunner() {
         .catch((err) => { if (!silent) this.board.message = String(err.message || err).slice(0, 40); })
         .finally(() => {
           this.loggingIn = false;
+          if (this.lb.online && this.lb.token) this.syncCloudProfile();
           this.refreshBoard();
         });
+    },
+
+    // Restore best score / medals / lifetime from the server, merge with what
+    // this device already has, then push the merged snapshot back.
+    syncCloudProfile() {
+      if (!this.lb.online || !this.lb.token) return Promise.resolve();
+      return this.lb.fetchProfile()
+        .then((cloud) => {
+          if (!cloud) return;
+          const merged = {
+            best: Math.max(Number(this.best) || 0, Number(cloud.best) || 0),
+            medals: [...new Set([...(this.medals || []), ...(cloud.medals || [])])],
+            lifetime: mergeLifetimeMax(this.lifetime, cloud.lifetime),
+          };
+          this.best = merged.best;
+          this.medals = merged.medals;
+          this.lifetime = merged.lifetime;
+          this.game.best = Math.max(this.game.best || 0, this.best);
+          try { this.storage.set('railgunner.best.front60', String(this.best)); } catch { /* ignore */ }
+          try { this.storage.set('railgunner.medals.front60', JSON.stringify(this.medals)); } catch { /* ignore */ }
+          try { this.storage.set('railgunner.lifetime.front60', JSON.stringify(this.lifetime)); } catch { /* ignore */ }
+          this.paint();
+          return this.lb.saveProfile(merged).catch(() => null);
+        })
+        .catch(() => null);
     },
 
     submitRun() {

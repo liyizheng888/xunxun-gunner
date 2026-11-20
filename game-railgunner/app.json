@@ -7,5 +7,8 @@
   ],
   "window": {
     "navigationBarTitleText": "迅迅枪手"
-  }
+  },
+  "permissions": [
+    "INTERNET"
+  ]
 }

@@ -13,7 +13,7 @@ export const ENEMY_SPRITES = false;
 
 // Leaderboard server (your own backend, see server/leaderboard.mjs).
 // Leave empty for offline/local-only mode. Must be HTTPS on device.
-export const LEADERBOARD_ENDPOINT = '';
+export const LEADERBOARD_ENDPOINT = 'https://xunxun-api.modverify.cn';
 // TTS callouts stay off: the game is played without voice, and speech can
 // steal audio focus on the glasses.
 export const VOICE_CALLOUTS = false;
