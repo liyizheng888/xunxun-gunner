@@ -1,0 +1,19 @@
+# keep the package lean: raw generations, docs, tests and build output are not runtime assets
+docs/
+tests/
+scripts/
+tools/
+examples/
+output/
+.github/
+assets/ark-raw/
+assets/ark-originals/
+*.md
+node_modules/
+server/
+assets/ark-raw/
+assets/ark-originals/
+web/
+pnpm-lock.yaml
+assets/generated/
+assets/sprites/contact.png

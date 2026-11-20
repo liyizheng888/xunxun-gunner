@@ -1,0 +1,133 @@
+{
+  "style": "monochrome green phosphor arcade game asset, glowing green wireframe line art on pure black background, single hue #40ff5e, thick crisp outline, high contrast, centered, no text, no background gradient, no UI frame",
+  "assets": [
+    {
+      "id": "medal_first_run",
+      "kind": "medal",
+      "subject": "medal icon: small star rising over a launch pad",
+      "outSize": 112
+    },
+    {
+      "id": "medal_kills_20",
+      "kind": "medal",
+      "subject": "medal icon: stylized drone target with a check mark",
+      "outSize": 112
+    },
+    {
+      "id": "medal_kills_50",
+      "kind": "medal",
+      "subject": "medal icon: bullseye target with an arrow",
+      "outSize": 112
+    },
+    {
+      "id": "medal_combo_20",
+      "kind": "medal",
+      "subject": "medal icon: lightning bolt inside a hexagon",
+      "outSize": 112
+    },
+    {
+      "id": "medal_combo_40",
+      "kind": "medal",
+      "subject": "medal icon: twin flames forming a spiral",
+      "outSize": 112
+    },
+    {
+      "id": "medal_survive_90",
+      "kind": "medal",
+      "subject": "medal icon: hourglass with wings",
+      "outSize": 112
+    },
+    {
+      "id": "medal_score_5000",
+      "kind": "medal",
+      "subject": "medal icon: stack of coins with a crown",
+      "outSize": 112
+    },
+    {
+      "id": "medal_overdrive_3",
+      "kind": "medal",
+      "subject": "medal icon: energy core reactor with radiating arcs",
+      "outSize": 112
+    },
+    {
+      "id": "medal_flawless_20",
+      "kind": "medal",
+      "subject": "medal icon: heavy shield with an unbroken ring",
+      "outSize": 112
+    },
+    {
+      "id": "medal_accuracy_90",
+      "kind": "medal",
+      "subject": "medal icon: crosshair with a single bullet hole in the center",
+      "outSize": 112
+    },
+    {
+      "id": "medal_level_5",
+      "kind": "medal",
+      "subject": "medal icon: rocket breaking through a ring",
+      "outSize": 112
+    },
+    {
+      "id": "medal_runs_20",
+      "kind": "medal",
+      "subject": "medal icon: veteran laurel wreath with a star",
+      "outSize": 112
+    },
+    {
+      "id": "enemy_drone",
+      "kind": "enemy",
+      "subject": "enemy sprite: hostile quadcopter drone, front 3/4 view, four rotors",
+      "outSize": 160
+    },
+    {
+      "id": "enemy_armor",
+      "kind": "enemy",
+      "subject": "enemy sprite: armored hover tank with thick plating and a single glowing eye",
+      "outSize": 192
+    },
+    {
+      "id": "enemy_barrel",
+      "kind": "enemy",
+      "subject": "explosive barrel with hazard stripes and a glowing fuse",
+      "outSize": 128
+    },
+    {
+      "id": "enemy_blocker",
+      "kind": "enemy",
+      "subject": "construction barricade with a warning X, front view",
+      "outSize": 160
+    },
+    {
+      "id": "boss_mothership",
+      "kind": "boss",
+      "subject": "boss sprite: large hostile mothership drone with four heavy rotors and a central eye",
+      "outSize": 256
+    },
+    {
+      "id": "pickup_shield",
+      "kind": "pickup",
+      "subject": "pickup sprite: holographic supply crate with a shield symbol",
+      "outSize": 104
+    },
+    {
+      "id": "pickup_score",
+      "kind": "pickup",
+      "subject": "pickup sprite: floating crystal shard with a plus sign",
+      "outSize": 104
+    },
+    {
+      "id": "scene_city",
+      "kind": "scene",
+      "subject": "360 degree panorama of a retro synthwave city skyline at night with a highway grid, wide establishing shot",
+      "size": "2048x1024",
+      "outSize": 2048
+    },
+    {
+      "id": "ui_title",
+      "kind": "ui",
+      "subject": "key art background: lone pilot silhouette standing on a neon runway facing a distant city",
+      "size": "1024x1024",
+      "outSize": 960
+    }
+  ]
+}

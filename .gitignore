@@ -1,0 +1,16 @@
+# build / deps
+game-railgunner/node_modules/
+game-railgunner/.aix/
+game-railgunner/pnpm-debug.log*
+
+# big demo videos and raw recordings
+game-railgunner/output/*.mp4
+game-railgunner/output/*.wav
+game-railgunner/output/frames.jsonl.gz
+game-railgunner/output/audio.wav
+
+# raw AI generations (originals + sprites are kept)
+game-railgunner/assets/ark-raw/
+
+.DS_Store
+*.aix

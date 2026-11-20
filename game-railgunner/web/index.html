@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>迅迅枪手 · 正面防线 · 桌面模拟</title>
+    <style>
+      :root { color-scheme: dark; }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0; min-height: 100vh; display: grid; place-items: center;
+        background: #050a06; color: #40ff5e; font: 13px/1.6 ui-monospace, Menlo, monospace;
+      }
+      main { padding: 24px; }
+      h1 { margin: 0 0 4px; font-size: 15px; letter-spacing: 2px; font-weight: 600; }
+      p.sub { margin: 0 0 16px; color: rgba(64,255,94,.55); font-size: 12px; }
+      canvas {
+        display: block; width: 960px; height: 704px; max-width: calc(100vw - 48px);
+        height: auto; aspect-ratio: 480 / 352; background: #000;
+        border: 1px solid rgba(64,255,94,.35); border-radius: 8px;
+        image-rendering: pixelated; cursor: crosshair; touch-action: none;
+      }
+      dl { display: grid; grid-template-columns: repeat(2, auto); gap: 2px 18px; margin: 14px 0 0; font-size: 12px; }
+      dt { color: #40ff5e; }
+      dd { margin: 0; color: rgba(64,255,94,.6); }
+      .note { margin-top: 14px; color: rgba(64,255,94,.45); font-size: 11px; max-width: 960px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>迅迅枪手 · 正面防线</h1>
+      <p class="sub">桌面模拟：拖动鼠标或 A / D / W / S = 转头，点击 / 空格 = 轻拍镜腿</p>
+      <canvas id="scene" width="480" height="352"></canvas>
+      <dl>
+        <dt>拖动鼠标 / A D W S</dt><dd>转头瞄准；准星对准敌人会自动开火</dd>
+        <dt>点击 / 空格 / Enter</dt><dd>轻拍镜腿：开始、重开；对局中释放脉冲</dd>
+        <dt>R</dt><dd>重新开始</dd>
+        <dt>C</dt><dd>视角回正（模拟校准）</dd>
+        <dt>T / X</dt><dd>重新做灵敏度测试 / 跳过测试（首次点击开始时会自动进入测试）</dd>
+      </dl>
+      <p class="note">
+        这是浏览器里的桌面模拟，用于验证玩法与手感。真机上头部姿态由
+        AbsoluteOrientationSensor 提供，模拟不代表真机追踪、光学显示与镜腿手感。
+      </p>
+    </main>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>

@@ -1,0 +1,5 @@
+node_modules/
+output/*
+!output/*.png
+!output/railgunner-airground.mp4
+.DS_Store

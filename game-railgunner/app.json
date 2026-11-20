@@ -1,0 +1,11 @@
+{
+  "agentName": "迅迅枪手",
+  "agentDesc": "Rokid 眼镜上的 3DoF 防守射击：敌人只从正前方 60° 内逼近（舒适转头范围），转头瞄准自动开火，轻拍镜腿释放脉冲。",
+  "agentPrompt": "打开迅迅枪手时，以 target=_blank 进入唯一页面 pages/index/index。",
+  "pages": [
+    "pages/index/index"
+  ],
+  "window": {
+    "navigationBarTitleText": "迅迅枪手"
+  }
+}
