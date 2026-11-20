@@ -741,17 +741,27 @@ export function createRailGunner() {
       this.templeTapTimer = setTimeout(() => {
         this.templeTapTimer = null;
         this.onTap();
-      }, 240);
+      }, 120);
     },
 
     onKeyUp(event) {
       const code = event.code || event.key;
       if (code === 'GlobalHook') {
         if (event.preventDefault) event.preventDefault();
+        // On the home menu a swipe starts with GlobalHook too. Give the
+        // following ArrowUp/ArrowDown a beat to arrive before treating it as
+        // a tap, otherwise swiping would activate the highlighted item.
+        if (this.isHome()) this.scheduleTempleTap();
+        else this.onRawTap();
+      } else if (code === 'Enter') {
+        if (event.preventDefault) event.preventDefault();
+        this.cancelTempleTap();
         this.onRawTap();
       } else if (code === 'ArrowUp' || code === 'ArrowDown') {
         if (event.preventDefault) event.preventDefault();
         this.cancelTempleTap();
+        // a pending single tap in a run must not fire as a pulse on a swipe
+        if (this.tapTimer) { clearTimeout(this.tapTimer); this.tapTimer = null; }
         this.onSwipe(code === 'ArrowUp' ? -1 : 1); // up = previous, down = next
       }
       // Backspace is left to the host: it exits the game cleanly.

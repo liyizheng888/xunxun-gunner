@@ -38,7 +38,7 @@ async function harness() {
 }
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-const templeTap = async (page) => { page.onKeyUp({ code: 'GlobalHook', preventDefault() {} }); await wait(260); };
+const templeTap = async (page) => { page.onKeyUp({ code: 'GlobalHook', preventDefault() {} }); await wait(170); };
 const close = (page) => { page.onUnload(); delete globalThis.AbsoluteOrientationSensor; };
 
 test('first play: tap on home -> sensitivity test -> tutorial -> the run starts', async () => {
@@ -104,6 +104,20 @@ test('the one-time account code is never written to storage', async () => {
   assert.ok(!/"code"/.test(raw) && !/"mobile"/.test(raw), raw);
 });
 
+test('home swipe: GlobalHook + ArrowDown moves the menu without opening the item', async () => {
+  const { page } = await harness();
+  try {
+    page.needsTutorial = false;
+    assert.equal(page.menuIndex, 0);
+    key(page, 'GlobalHook');
+    key(page, 'ArrowDown');
+    await wait(200);
+    assert.equal(page.menuIndex, 1, 'swipe moved the highlight');
+    assert.equal(page.screen, 'game', 'no item was activated');
+    assert.equal(page.game.phase, 'ready');
+  } finally { close(page); }
+});
+
 test('frame pacing: slow frames drop to 30 fps, then lower monster detail', async () => {
   const { page } = await harness();
   const prevRaf = globalThis.requestAnimationFrame;
@@ -145,6 +159,7 @@ const key = (page, code) => page.onKeyUp({ code, preventDefault() {} });
 const startRun = async (page) => {
   page.needsTutorial = false;
   key(page, 'GlobalHook');
+  await wait(170); // home tap is deferred to disambiguate from a swipe
   assert.equal(page.game.phase, 'playing');
   await wait(DOUBLE + 40);
 };
@@ -156,8 +171,9 @@ test('tapping during the sensitivity test skips it (first play) and continues', 
     page.sensStored = false;
     page.needsTutorial = false;
     key(page, 'GlobalHook');
+    await wait(170);
     assert.equal(page.screen, 'sens');
-    await wait(120);
+    await wait(40);
     key(page, 'GlobalHook');
     assert.equal(page.sens.yaw, 1);
     assert.equal(page.game.phase, 'playing');
@@ -292,6 +308,7 @@ test('home menu: swipe moves (wrapping), tap opens; leaderboard and medals close
     assert.equal(page.menuIndex, 4, 'wraps');
     page.menuIndex = 1;
     key(page, 'GlobalHook');
+    await wait(170);
     assert.equal(page.screen, 'board');
     key(page, 'ArrowDown');
     assert.equal(page.screen, 'board', 'swipe does not leave');
@@ -299,17 +316,18 @@ test('home menu: swipe moves (wrapping), tap opens; leaderboard and medals close
     key(page, 'GlobalHook');
     assert.equal(page.screen, 'game', 'tap returns home');
     page.menuIndex = 3;
-    await wait(120);
     key(page, 'GlobalHook');
+    await wait(170);
     assert.equal(page.screen, 'medals');
-    await wait(120);
+    await wait(40);
     key(page, 'GlobalHook');
     assert.equal(page.screen, 'game');
     page.menuIndex = 4;
-    await wait(120);
+    await wait(40);
     key(page, 'GlobalHook');
+    await wait(170);
     assert.equal(page.screen, 'sens');
-    await wait(120);
+    await wait(40);
     key(page, 'GlobalHook');
     assert.equal(page.screen, 'game', 'tap leaves the sensitivity test without changing it');
   } finally { close(page); }
