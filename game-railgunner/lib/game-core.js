@@ -6,12 +6,15 @@
 // looking forward and aiming needs only small head turns. Turning the head
 // aims; the gun fires on its own. Kills charge a pulse (temple tap). Hearts:
 // an enemy that reaches the ring costs one, kill milestones give them back.
+// XP: kills give XP; each level-up freezes the run and offers three skills
+// (see skills.js). The level cap is 20.
 //
 // Polar layout: an enemy has an angle `a` (0 = straight ahead, + = right) and
 // a distance `d` from the player. x/y/z are recomputed every update so the
 // renderer and the projection helpers can keep using world coordinates.
 
 import { cameraBasis, clamp, createView, lookAt, project, wrapAngle } from './math3d.js';
+import { MAX_XP_LEVEL, SKILL_VALUES, XP_BY_KIND, rollOptions, xpToNext } from './skills.js';
 
 export const VIEW = createView(480, 352, 55);
 
@@ -87,6 +90,7 @@ export function createGame(options = {}) {
   const rng = makeRng(options.seed ?? 1);
   const view = options.view ?? VIEW;
   const timeLimit = options.timeLimit ?? 0;
+  const levelUps = options.levelUps !== false; // tests of the base rules can turn level-ups off
 
   const game = {
     phase: 'ready', // ready | playing | over
@@ -115,6 +119,15 @@ export function createGame(options = {}) {
     lean: 0, // kept at 0: the player cannot strafe in this mode
     neckStrain: 0, // seconds spent looking far off-centre
     lock: null,    // enemy under the crosshair after the last update
+    // experience
+    xp: 0,
+    xpLevel: 1,
+    xpNext: xpToNext(1),
+    skills: {},          // id -> rank
+    choosing: false,     // level-up choice open: the world is frozen
+    choice: null,        // { options: [id, id, id], index }
+    pendingChoices: 0,
+    maxHearts: MAX_HEARTS,
     basis: cameraBasis(0, 0),
     objects: [],
     effects: [],
@@ -144,6 +157,9 @@ export function createGame(options = {}) {
     game.autoCooldown = 0;
     game.shots = 0; game.hits = 0; game.kills = 0; game.breaches = 0; game.timeAlive = 0;
     game.events = [];
+    game.xp = 0; game.xpLevel = 1; game.xpNext = xpToNext(1);
+    game.skills = {}; game.choosing = false; game.choice = null; game.pendingChoices = 0;
+    game.maxHearts = MAX_HEARTS;
     cameraBasis(0, 0, game.basis);
     return game;
   };
@@ -170,6 +186,75 @@ export function createGame(options = {}) {
     game.start();
     game.best = best;
     return game;
+  };
+
+  // ---------- skills ----------
+
+  const rank = (id) => game.skills[id] || 0;
+  const fireCooldown = () => FIRE_COOLDOWN * (1 - SKILL_VALUES.rapid) ** rank('rapid');
+  const shotDamage = () => 1 + rank('heavy') * SKILL_VALUES.heavy;
+  game.assistPx = () => ASSIST_PX + rank('magnet') * SKILL_VALUES.magnet;
+  game.pulseRadius = () => PULSE_R + rank('wide') * SKILL_VALUES.wide;
+  const comboCap = () => 20 + rank('focus') * SKILL_VALUES.focus;
+
+  const openChoice = () => {
+    if (game.choosing || game.pendingChoices <= 0 || game.phase !== 'playing') return;
+    game.choosing = true;
+    game.choice = { options: rollOptions(game.rng, game.skills, 3), index: 1 };
+    game.emit('levelup', { level: game.xpLevel - game.pendingChoices + 1, options: game.choice.options });
+  };
+
+  const gainXp = (amount) => {
+    if (!levelUps) return;
+    if (game.xpLevel >= MAX_XP_LEVEL) { game.score += amount * 5; return; }
+    game.xp += amount;
+    while (game.xp >= game.xpNext && game.xpLevel < MAX_XP_LEVEL) {
+      game.xp -= game.xpNext;
+      game.xpLevel += 1;
+      game.xpNext = xpToNext(game.xpLevel);
+      game.pendingChoices += 1;
+      if (game.xpLevel >= MAX_XP_LEVEL) { game.xp = 0; addEffect('banner', 0, 0, 0, { text: '等级已满 Lv 20', life: 1.4 }); }
+    }
+  };
+
+  const healOne = () => {
+    if (game.hearts < game.maxHearts) {
+      game.hearts += 1;
+      game.healFlash = 0.9;
+      game.emit('heal', { hearts: game.hearts });
+      return true;
+    }
+    return false;
+  };
+
+  /** Move the highlight on the level-up cards. */
+  game.moveChoice = (dir) => {
+    if (!game.choosing) return;
+    const n = game.choice.options.length;
+    game.choice.index = (game.choice.index + (dir < 0 ? -1 : 1) + n) % n;
+  };
+
+  /** Take the highlighted (or given) skill and resume. */
+  game.chooseSkill = (index = game.choice ? game.choice.index : 0) => {
+    if (!game.choosing) return null;
+    const id = game.choice.options[index];
+    if (id === 'supply') {
+      if (!healOne()) game.score += 300;
+    } else {
+      game.skills[id] = rank(id) + 1;
+      if (id === 'vital') { game.maxHearts = MAX_HEARTS + rank('vital'); healOne(); }
+      if (id === 'regen') {
+        healOne();
+        game.nextHealAt = Math.max(game.kills + 5, game.nextHealAt - SKILL_VALUES.regen);
+      }
+    }
+    game.pendingChoices -= 1;
+    game.choosing = false;
+    game.choice = null;
+    game.invuln = Math.max(game.invuln, 1.0); // a moment to re-aim after the pause
+    game.emit('skill', { id, rank: rank(id) });
+    if (game.pendingChoices > 0) openChoice();
+    return id;
   };
 
   // ---------- aiming ----------
@@ -281,7 +366,8 @@ export function createGame(options = {}) {
       kind,
       a,
       d: SPAWN_D[0] + game.rng() * (SPAWN_D[1] - SPAWN_D[0]),
-      hp: kind === 'armor' && game.level >= 6 ? 4 : undefined,
+      // every 3 waves all monsters get +1 HP, so skills never trivialise late waves
+      hp: KINDS[kind].hp + (kind === 'armor' && game.level >= 6 ? 1 : 0) + Math.floor((game.level - 1) / 3),
       speed: KINDS[kind].speed * speedMul(),
     });
   };
@@ -294,7 +380,7 @@ export function createGame(options = {}) {
 
   const checkHeal = () => {
     while (game.kills >= game.nextHealAt) {
-      if (game.hearts < MAX_HEARTS) {
+      if (game.hearts < game.maxHearts) {
         game.hearts += 1;
         game.healsGained += 1;
         game.healFlash = 0.9;
@@ -306,13 +392,13 @@ export function createGame(options = {}) {
         addEffect('banner', 0, 0, 0, { text: '生命已满 +200', life: 1.1 });
       }
       game.healGap += HEAL_GAP_STEP;
-      game.nextHealAt += game.healGap;
+      game.nextHealAt += Math.max(10, game.healGap - rank('regen') * SKILL_VALUES.regen);
     }
   };
 
   const addCharge = (amount) => {
     const wasReady = game.pulseReady;
-    game.charge = Math.min(1, game.charge + amount);
+    game.charge = Math.min(1, game.charge + amount * (1 + rank('charger') * SKILL_VALUES.charger));
     game.pulseReady = game.charge >= 1;
     if (game.pulseReady && !wasReady) game.emit('pulseReady');
   };
@@ -321,13 +407,14 @@ export function createGame(options = {}) {
     if (!o.alive) return;
     o.alive = false;
     o.deadAt = game.t;
-    const mult = 1 + Math.min(game.combo, 20) * 0.1;
+    const mult = 1 + Math.min(game.combo, comboCap()) * 0.1;
     const gain = Math.round(KINDS[o.kind].score * mult);
     game.score += gain;
     game.kills += 1;
     game.combo += 1;
     game.comboMax = Math.max(game.comboMax, game.combo);
     if (cause !== 'pulse') addCharge(KINDS[o.kind].charge);
+    gainXp(XP_BY_KIND[o.kind] || 1);
     addEffect('kill', o.x, o.y, o.z, { gain, kind: o.kind });
     game.emit('kill', { kind: o.kind, combo: game.combo, cause });
     if (game.combo % 10 === 0) {
@@ -342,6 +429,15 @@ export function createGame(options = {}) {
           if (other === o || !other.alive) continue;
           if (Math.hypot(other.x - o.x, other.z - o.z) < 2.6) kill(other, chainDepth + 1, 'chain');
         }
+      }
+    }
+    // splash: a small blast on shot kills (never from another blast)
+    if (rank('splash') && cause === 'shot') {
+      const r = 1.0 + rank('splash') * SKILL_VALUES.splash;
+      addEffect('splash', o.x, o.y, o.z, { life: 0.35, r });
+      for (const other of game.objects) {
+        if (other === o || !other.alive) continue;
+        if (Math.hypot(other.x - o.x, other.z - o.z) < r) damage(other, 1, 'splash');
       }
     }
     checkHeal();
@@ -361,7 +457,7 @@ export function createGame(options = {}) {
     addEffect('breach', o.x, o.y, o.z, { life: 0.5 });
     if (game.invuln > 0) return;
     game.hearts -= 1;
-    game.combo = 0;
+    game.combo = rank('focus') ? Math.floor(game.combo / 2) : 0;
     game.invuln = 1.0;
     game.hurtFlash = 0.7;
     game.emit('hurt', { hearts: game.hearts, side: Math.sign(game.turnAngle(o)) });
@@ -381,13 +477,26 @@ export function createGame(options = {}) {
       game.autoCooldown = 0.06; // cheap re-check while sweeping
       return false;
     }
-    game.autoCooldown = FIRE_COOLDOWN;
+    game.autoCooldown = fireCooldown();
     game.shots += 1;
     game.hits += 1;
     game.emit('shot');
     const target = found.object;
     addEffect('shot', target.x, target.y, target.z, { life: 0.12 });
-    damage(target, 1);
+    // chain arc: maybe also zap the nearest other enemy within 6 m
+    if (rank('chain') && game.rng() < rank('chain') * SKILL_VALUES.chain) {
+      let near = null, nd = 6;
+      for (const other of game.objects) {
+        if (other === target || !other.alive) continue;
+        const dd = Math.hypot(other.x - target.x, other.z - target.z);
+        if (dd < nd) { nd = dd; near = other; }
+      }
+      if (near) {
+        addEffect('zap', target.x, target.y, target.z, { life: 0.2, x2: near.x, y2: near.y, z2: near.z });
+        damage(near, 1, 'chain');
+      }
+    }
+    damage(target, shotDamage());
     return true;
   };
 
@@ -401,10 +510,11 @@ export function createGame(options = {}) {
     let destroyed = 0;
     for (const o of [...game.objects]) {
       if (!o.alive) continue;
-      if (o.d <= PULSE_R) { kill(o, 0, 'pulse'); destroyed += 1; } else if (o.d <= PULSE_OUTER_R) damage(o, 2, 'pulse');
+      if (o.d <= game.pulseRadius()) { kill(o, 0, 'pulse'); destroyed += 1; } else if (o.d <= PULSE_OUTER_R + rank('wide') * 3) damage(o, 2, 'pulse');
     }
-    addEffect('pulse', 0, -1.06, 0, { life: 0.8 });
+    addEffect('pulse', 0, -1.06, 0, { life: 0.8, r: game.pulseRadius() });
     game.emit('pulse', { destroyed });
+    openChoice();
     return true;
   };
 
@@ -422,6 +532,7 @@ export function createGame(options = {}) {
     game.autoCooldown = Math.max(0, game.autoCooldown - dt);
 
     if (game.phase !== 'playing') return game;
+    if (game.choosing) return game; // level-up cards are open: the world waits
 
     game.timeAlive += dt;
     if (timeLimit && game.timeAlive >= timeLimit) {
@@ -458,7 +569,8 @@ export function createGame(options = {}) {
     for (const o of game.objects) {
       if (o.flash > 0) o.flash = Math.max(0, o.flash - dt);
       if (!o.alive) continue;
-      o.d -= o.speed * dt;
+      const slowed = rank('slow') && o.d < 9 ? 1 - rank('slow') * SKILL_VALUES.slow : 1;
+      o.d -= o.speed * slowed * dt;
       if (KINDS[o.kind].air) {
         // moths swoop side to side, but never leave the comfortable arc
         o.a = clamp(o.a + Math.sin(game.t * 1.6 + o.phase) * 0.16 * dt, -ARC_MAX, ARC_MAX);
@@ -474,9 +586,10 @@ export function createGame(options = {}) {
     game.objects = game.objects.filter((o) => o.alive || game.t - (o.deadAt ?? game.t) < 0.3);
 
     // one crosshair test per update, shared by auto-fire and the renderer
-    game.lock = game.phase === 'playing' ? game.targetUnderCrosshair(ASSIST_PX) : null;
+    game.lock = game.phase === 'playing' ? game.targetUnderCrosshair(game.assistPx()) : null;
     if (game.phase === 'playing' && game.autoCooldown <= 0) autoFire();
     if (game.lock && !game.lock.object.alive) game.lock = null;
+    if (game.pendingChoices > 0 && game.phase === 'playing') openChoice();
     return game;
   };
 
@@ -502,6 +615,8 @@ export function createGame(options = {}) {
     time: game.timeAlive,
     pulses: game.pulses,
     healsGained: game.healsGained,
+    xpLevel: game.xpLevel,
+    skills: { ...game.skills },
   });
 
   return game;

@@ -53,6 +53,8 @@ function run(label, setup, opts) {
     const alive = g.objects.filter((o) => o.alive).length;
     if (alive < 16) { const o = g.spawn({ kind: 'drone', a: (Math.random() - 0.5) * 50 * DEG, d: 20 }); o.bornAt = -10; }
     if (g.phase !== 'playing') { g.hearts = 5; g.phase = 'playing'; }
+    if (g.pendingChoices > 0 && !g.choosing && label === 'level-up') { g.choosing = true; g.choice = { options: ['rapid', 'chain', 'vital'], index: 1 }; }
+    if (label !== 'level-up' && g.choosing) { g.chooseSkill(0); }
   }
   times.sort((a, b) => a - b);
   const per = (k) => ((ctx.counts[k] || 0) / FRAMES).toFixed(0);
@@ -64,6 +66,8 @@ function run(label, setup, opts) {
 run('play lowFx', busyGame, { lowFx: true });
 run('play q1', busyGame, { lowFx: true, quality: 1 });
 run('play q0', busyGame, { lowFx: true, quality: 0 });
+run('play+skills', () => { const g = busyGame(); g.skills = { rapid: 4, heavy: 1, splash: 3, chain: 3, slow: 3 }; return g; }, { lowFx: true });
+run('level-up', () => { const g = busyGame(); g.update(1 / 30, {}); g.pendingChoices = 1; g.choosing = true; g.choice = { options: ['rapid', 'chain', 'vital'], index: 1 }; return g; }, { lowFx: true });
 run('play fullFx', busyGame, { lowFx: false });
 
 

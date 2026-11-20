@@ -80,111 +80,6 @@ test('later plays go straight from home into the run', async () => {
   } finally { close(page); }
 });
 
-test('skipping the sensitivity test keeps the defaults and still continues', async () => {
-  const { page } = await harness();
-  try {
-    page.sensStored = false;
-    page.needsTutorial = false;
-    await templeTap(page);
-    assert.equal(page.screen, 'sens');
-    page.onKeyUp({ code: 'ArrowUp', preventDefault() {} });
-    assert.equal(page.sens.yaw, 1);
-    assert.equal(page.game.phase, 'playing');
-  } finally { close(page); }
-});
-
-test('a temple tap starts the run and later fires the pulse only when charged', async () => {
-  const { page } = await harness();
-  try {
-    await templeTap(page);
-    assert.equal(page.game.phase, 'playing');
-    await templeTap(page);
-    assert.equal(page.game.pulses, 0, 'an empty gauge does nothing');
-    page.game.charge = 1;
-    page.game.pulseReady = true;
-    await wait(260);
-    page.onKeyUp({ code: 'Enter', preventDefault() {} });
-    assert.equal(page.game.pulses, 1);
-  } finally { close(page); }
-});
-
-test('GlobalHook and Enter from one tap are counted once', async () => {
-  const { page } = await harness();
-  try {
-    page.onTap();
-    page.game.charge = 1;
-    page.game.pulseReady = true;
-    await wait(260);
-    page.onKeyUp({ code: 'GlobalHook', preventDefault() {} });
-    page.game.charge = 1;
-    page.game.pulseReady = true;
-    page.onKeyUp({ code: 'Enter', preventDefault() {} });
-    assert.equal(page.game.pulses, 1);
-  } finally { close(page); }
-});
-
-test('swipe pauses a run, a second swipe recalibrates, a tap resumes', async () => {
-  const { page } = await harness();
-  try {
-    page.onTap();
-    page.onKeyUp({ code: 'ArrowDown', preventDefault() {} });
-    assert.equal(page.paused, true);
-    page.latest = [0, 0, 0.3826834, 0.9238795];
-    page.onKeyUp({ code: 'ArrowUp', preventDefault() {} });
-    assert.deepEqual(page.base, page.latest, 'recalibrated to the current pose');
-    assert.equal(page.paused, true);
-    await wait(260);
-    page.onTap();
-    assert.equal(page.paused, false);
-    assert.equal(page.game.phase, 'playing');
-  } finally { close(page); }
-});
-
-test('home menu: swipes move the highlight (wrapping), tap opens it, swipe goes back home; Back is never taken', async () => {
-  const { page } = await harness();
-  try {
-    let prevented = false;
-    page.onKeyUp({ code: 'Backspace', preventDefault() { prevented = true; } });
-    assert.equal(prevented, false);
-    const ids = page.menuItems().map((m) => m.id);
-    assert.deepEqual(ids, ['start', 'board', 'account', 'medals', 'sens']);
-    assert.equal(page.menuIndex, 0);
-    page.onKeyUp({ code: 'ArrowDown', preventDefault() {} });
-    assert.equal(page.menuIndex, 1);
-    page.onKeyUp({ code: 'ArrowUp', preventDefault() {} });
-    page.onKeyUp({ code: 'ArrowUp', preventDefault() {} });
-    assert.equal(page.menuIndex, 4, 'wraps to the last item');
-    page.menuIndex = 1;
-    await templeTap(page);
-    assert.equal(page.screen, 'board');
-    page.onKeyUp({ code: 'ArrowDown', preventDefault() {} });
-    assert.equal(page.screen, 'game', 'swipe returns home');
-    assert.equal(page.game.phase, 'ready');
-    page.menuIndex = 3;
-    await templeTap(page);
-    assert.equal(page.screen, 'medals');
-    await templeTap(page);
-    assert.equal(page.screen, 'game', 'tap also leaves the medal wall');
-    page.menuIndex = 4;
-    await templeTap(page);
-    assert.equal(page.screen, 'sens');
-  } finally { close(page); }
-});
-
-test('temple swipe: GlobalHook followed by ArrowDown moves the highlight, not a tap', async () => {
-  const { page } = await harness();
-  try {
-    page.needsTutorial = false;
-    assert.equal(page.menuIndex, 0);
-    page.onKeyUp({ code: 'GlobalHook', preventDefault() {} });
-    page.onKeyUp({ code: 'ArrowDown', preventDefault() {} }); // same gesture, 1-2ms later
-    await wait(300);
-    assert.equal(page.menuIndex, 1, 'swipe moved the menu');
-    assert.equal(page.screen, 'game', 'it did not activate the current item');
-    assert.equal(page.game.phase, 'ready');
-  } finally { close(page); }
-});
-
 test('login from the home menu reads the account and shows it on the home screen', async () => {
   const { page } = await harness();
   try {
@@ -207,20 +102,6 @@ test('the one-time account code is never written to storage', async () => {
   await auth.login();
   const raw = [...store.values()].join(' ');
   assert.ok(!/"code"/.test(raw) && !/"mobile"/.test(raw), raw);
-});
-
-test('result screen: tap plays again, swipe goes back to the home menu', async () => {
-  const { page } = await harness();
-  try {
-    page.needsTutorial = false;
-    await templeTap(page);
-    assert.equal(page.game.phase, 'playing');
-    page.game.phase = 'over';
-    page.lastPhase = 'over';
-    page.onKeyUp({ code: 'ArrowDown', preventDefault() {} });
-    assert.equal(page.game.phase, 'ready');
-    assert.equal(page.isHome(), true);
-  } finally { close(page); }
 });
 
 test('frame pacing: slow frames drop to 30 fps, then lower monster detail', async () => {
@@ -259,3 +140,177 @@ test('no voice, nod or shake handlers remain', async () => {
 // createSfx() keeps a watchdog interval alive for the lifetime of the page;
 // end the test process explicitly once every test has finished.
 test.after(() => setTimeout(() => process.exit(process.exitCode ?? 0), 50));
+
+const key = (page, code) => page.onKeyUp({ code, preventDefault() {} });
+const startRun = async (page) => {
+  page.needsTutorial = false;
+  key(page, 'GlobalHook');
+  assert.equal(page.game.phase, 'playing');
+  await wait(DOUBLE + 40);
+};
+const DOUBLE = 320;
+
+test('tapping during the sensitivity test skips it (first play) and continues', async () => {
+  const { page } = await harness();
+  try {
+    page.sensStored = false;
+    page.needsTutorial = false;
+    key(page, 'GlobalHook');
+    assert.equal(page.screen, 'sens');
+    await wait(120);
+    key(page, 'GlobalHook');
+    assert.equal(page.sens.yaw, 1);
+    assert.equal(page.game.phase, 'playing');
+  } finally { close(page); }
+});
+
+test('a single tap in a run fires the pulse after the double-tap window, only when charged', async () => {
+  const { page } = await harness();
+  try {
+    await startRun(page);
+    key(page, 'GlobalHook');
+    await wait(DOUBLE + 40);
+    assert.equal(page.game.pulses, 0, 'an empty gauge does nothing');
+    page.game.charge = 1;
+    page.game.pulseReady = true;
+    key(page, 'Enter');
+    assert.equal(page.game.pulses, 0, 'waits to rule out a double tap');
+    await wait(DOUBLE + 40);
+    assert.equal(page.game.pulses, 1);
+  } finally { close(page); }
+});
+
+test('GlobalHook + Enter from one physical tap count once (not as a double tap)', async () => {
+  const { page } = await harness();
+  try {
+    await startRun(page);
+    page.game.charge = 1;
+    page.game.pulseReady = true;
+    key(page, 'GlobalHook');
+    key(page, 'Enter');
+    await wait(DOUBLE + 40);
+    assert.equal(page.game.pulses, 1);
+    assert.equal(page.menu, null);
+  } finally { close(page); }
+});
+
+test('double tap in a run pauses with Continue / Home; swipe picks, tap confirms', async () => {
+  const { page } = await harness();
+  try {
+    await startRun(page);
+    page.game.charge = 1;
+    page.game.pulseReady = true;
+    key(page, 'GlobalHook');
+    await wait(150);
+    key(page, 'GlobalHook');
+    assert.ok(page.menu && page.menu.kind === 'pause');
+    assert.equal(page.paused, true);
+    assert.equal(page.game.pulses, 0, 'a double tap never fires the pulse');
+    assert.deepEqual(page.menu.items.map((i) => i.label), ['继续', '返回主页']);
+    key(page, 'GlobalHook'); // tail of the double tap: ignored
+    assert.ok(page.menu);
+    await wait(DOUBLE + 40);
+    key(page, 'GlobalHook'); // Continue
+    assert.equal(page.menu, null);
+    assert.equal(page.paused, false);
+    assert.equal(page.game.phase, 'playing');
+    // again, this time Home
+    await wait(DOUBLE + 40);
+    key(page, 'GlobalHook'); await wait(150); key(page, 'GlobalHook');
+    key(page, 'ArrowDown');
+    assert.equal(page.menu.index, 1);
+    await wait(DOUBLE + 40);
+    key(page, 'GlobalHook');
+    assert.equal(page.game.phase, 'ready');
+    assert.equal(page.isHome(), true);
+  } finally { close(page); }
+});
+
+test('after a game: tap or double tap shows Play again / Home', async () => {
+  const { page } = await harness();
+  try {
+    await startRun(page);
+    page.game.phase = 'over';
+    page.lastPhase = 'over';
+    key(page, 'ArrowDown');
+    assert.equal(page.menu, null, 'swipe alone does nothing on the result screen');
+    key(page, 'GlobalHook');
+    assert.ok(page.menu && page.menu.kind === 'over');
+    assert.deepEqual(page.menu.items.map((i) => i.label), ['再来一局', '返回主页']);
+    await wait(DOUBLE + 40);
+    key(page, 'GlobalHook');
+    assert.equal(page.game.phase, 'playing', 'play again');
+  } finally { close(page); }
+});
+
+test('a swipe during a run re-centres straight ahead', async () => {
+  const { page } = await harness();
+  try {
+    await startRun(page);
+    page.latest = [0, 0, 0.3826834, 0.9238795];
+    key(page, 'ArrowUp');
+    assert.deepEqual(page.base, page.latest);
+    assert.equal(page.paused, false);
+  } finally { close(page); }
+});
+
+test('level-up cards: swipe moves the highlight, tap takes the skill and resumes', async () => {
+  const { page } = await harness();
+  try {
+    await startRun(page);
+    page.game.xp = page.game.xpNext - 1;
+    page.game.spawnIn = 1e9;
+    const o = page.game.spawn({ kind: 'drone', a: 0, d: 10, y: 0 });
+    page.game.setLook({ yaw: 0, pitch: 0 });
+    for (let i = 0; i < 20 && !page.game.choosing; i += 1) page.game.update(0.05, { look: { yaw: 0, pitch: 0, roll: 0 } });
+    assert.equal(o.alive, false);
+    assert.equal(page.game.choosing, true);
+    page.handleEvents(page.game.drainEvents());
+    const before = page.game.choice.index;
+    key(page, 'ArrowDown');
+    assert.equal(page.game.choice.index, (before + 1) % 3);
+    key(page, 'GlobalHook');
+    assert.equal(page.game.choosing, true, 'a tap right as the cards open is ignored');
+    await wait(480);
+    const id = page.game.choice.options[page.game.choice.index];
+    key(page, 'GlobalHook');
+    assert.equal(page.game.choosing, false);
+    assert.ok(id === 'supply' || page.game.skills[id] === 1);
+  } finally { close(page); }
+});
+
+test('home menu: swipe moves (wrapping), tap opens; leaderboard and medals close with a tap; Back is never taken', async () => {
+  const { page } = await harness();
+  try {
+    let prevented = false;
+    page.onKeyUp({ code: 'Backspace', preventDefault() { prevented = true; } });
+    assert.equal(prevented, false);
+    assert.deepEqual(page.menuItems().map((m) => m.id), ['start', 'board', 'account', 'medals', 'sens']);
+    key(page, 'ArrowDown');
+    assert.equal(page.menuIndex, 1);
+    key(page, 'ArrowUp'); key(page, 'ArrowUp');
+    assert.equal(page.menuIndex, 4, 'wraps');
+    page.menuIndex = 1;
+    key(page, 'GlobalHook');
+    assert.equal(page.screen, 'board');
+    key(page, 'ArrowDown');
+    assert.equal(page.screen, 'board', 'swipe does not leave');
+    await wait(120);
+    key(page, 'GlobalHook');
+    assert.equal(page.screen, 'game', 'tap returns home');
+    page.menuIndex = 3;
+    await wait(120);
+    key(page, 'GlobalHook');
+    assert.equal(page.screen, 'medals');
+    await wait(120);
+    key(page, 'GlobalHook');
+    assert.equal(page.screen, 'game');
+    page.menuIndex = 4;
+    await wait(120);
+    key(page, 'GlobalHook');
+    assert.equal(page.screen, 'sens');
+    await wait(120);
+    key(page, 'GlobalHook');
+    assert.equal(page.screen, 'game', 'tap leaves the sensitivity test without changing it');
+  } finally { close(page); }
+});

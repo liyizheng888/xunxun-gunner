@@ -124,8 +124,22 @@ if (scene === 'title' || scene === 'home' || scene === 'home-first') {
     put('drone', -26, 27, { y: 1.5 });
     put('blocker', 2, 25, { hp: 1 });
   }
+  game.xpLevel = 6; game.xpNext = 47; game.xp = 29;
+  game.skills = { rapid: 2, magnet: 1, splash: 1 };
   if (scene === 'play') {
     settle({ yaw: 4 * DEG, pitch: -0.1, roll: 0.05 });
+  } else if (scene === 'levelup') {
+    settle({ yaw: 4 * DEG, pitch: -0.1, roll: 0.05 });
+    game.skills = { rapid: 2, magnet: 1, splash: 1 };
+    game.xpLevel = 7; game.xp = 0; game.xpNext = 60;
+    game.pendingChoices = 1;
+    game.choosing = true;
+    game.choice = { options: ['rapid', 'chain', 'vital'], index: Number(process.env.PICK ?? 1) };
+    game.t += 0.3;
+  } else if (scene === 'pause') {
+    settle({ yaw: 4 * DEG, pitch: -0.1, roll: 0.05 });
+    opts.paused = true;
+    opts.optionMenu = { kind: 'pause', items: [{ id: 'continue', label: '继续' }, { id: 'home', label: '返回主页' }], index: 0 };
   } else if (scene === 'monsters') {
     for (let i = 0; i < 5; i += 1) { game.autoCooldown = 99; game.update(1 / 30, { look: { yaw: 0, pitch: -0.05, roll: 0 } }); }
     for (const o of game.objects) o.d += 0.6; // undo the few frames of walking
@@ -144,6 +158,7 @@ if (scene === 'title' || scene === 'home' || scene === 'home-first') {
     game.phase = 'over';
     opts.rankText = '本地成绩 · 登录后上榜';
     opts.newMedals = ['清道夫', '脉冲守卫'];
+    if (process.env.MENU_OPEN) opts.optionMenu = { kind: 'over', items: [{ id: 'continue', label: '再来一局' }, { id: 'home', label: '返回主页' }], index: 0 };
   }
 }
 

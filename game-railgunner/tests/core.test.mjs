@@ -5,7 +5,7 @@ import {
 } from '../lib/game-core.js';
 
 const fresh = () => {
-  const g = createGame({ seed: 7 });
+  const g = createGame({ seed: 7, levelUps: false });
   g.start();
   g.spawnIn = 1e9; // tests spawn their own enemies
   return g;
@@ -245,4 +245,108 @@ test('the neck hint follows the real head angle, not the gain-scaled view', () =
   // high sensitivity: view at 50° but the head only turned 28°
   tick(g, 60, 0.05, { look: { yaw: 50 * DEG, pitch: 0, roll: 0 }, headYaw: 28 * DEG });
   assert.equal(g.neckHint(), false);
+});
+
+// ------------------------------------------------------------- XP & skills
+
+import { MAX_XP_LEVEL, XP_BY_KIND, xpToNext, rollOptions, SKILLS } from '../lib/skills.js';
+
+const leveled = () => {
+  const g = createGame({ seed: 3 });
+  g.start();
+  g.spawnIn = 1e9;
+  return g;
+};
+const shootOne = (g, kind = 'drone') => {
+  const o = g.spawn({ kind, a: 0, d: 12, y: 0, hp: 1 });
+  g.setLook({ yaw: 0, pitch: 0 });
+  for (let i = 0; i < 20 && o.alive && !g.choosing; i += 1) g.update(0.05, { look: { yaw: 0, pitch: 0, roll: 0 } });
+  return o;
+};
+
+test('the XP needed rises every level and stops at the Lv 20 cap', () => {
+  let prev = 0;
+  for (let l = 1; l < MAX_XP_LEVEL; l += 1) {
+    assert.ok(xpToNext(l) > prev, `Lv ${l} needs more than Lv ${l - 1}`);
+    prev = xpToNext(l);
+  }
+  assert.equal(xpToNext(MAX_XP_LEVEL), Infinity);
+  assert.ok(XP_BY_KIND.armor > XP_BY_KIND.drone, 'tougher monsters give more XP');
+});
+
+test('a level-up freezes the run and offers three distinct skills', () => {
+  const g = leveled();
+  while (!g.choosing) shootOne(g);
+  assert.equal(g.xpLevel, 2);
+  assert.equal(g.choice.options.length, 3);
+  assert.equal(new Set(g.choice.options).size, 3);
+  const o = g.spawn({ kind: 'drone', a: 0, d: 10 });
+  const t = g.timeAlive;
+  tick(g, 30, 0.05, { look: { yaw: 0, pitch: 0, roll: 0 } });
+  assert.equal(o.d, 10, 'enemies do not move while choosing');
+  assert.equal(g.timeAlive, t, 'the run clock waits');
+  assert.ok(g.drainEvents().some((e) => e.type === 'levelup'));
+});
+
+test('choosing a skill applies it, resumes, and grants a moment of safety', () => {
+  const g = leveled();
+  while (!g.choosing) shootOne(g);
+  g.choice.options = ['rapid', 'magnet', 'wide'];
+  g.moveChoice(1);
+  assert.equal(g.choice.index, 2);
+  g.moveChoice(1);
+  assert.equal(g.choice.index, 0, 'wraps');
+  assert.equal(g.chooseSkill(), 'rapid');
+  assert.equal(g.skills.rapid, 1);
+  assert.equal(g.choosing, false);
+  assert.ok(g.invuln >= 1);
+});
+
+test('skills change the numbers they promise', () => {
+  const g = leveled();
+  const base = g.assistPx();
+  g.skills.magnet = 2;
+  assert.equal(g.assistPx(), base + 10);
+  const r0 = g.pulseRadius();
+  g.skills.wide = 1;
+  assert.ok(g.pulseRadius() > r0);
+  // vital raises the heart cap and heals
+  while (!g.choosing) shootOne(g);
+  g.hearts = 5;
+  g.choice.options = ['vital', 'rapid', 'slow'];
+  g.chooseSkill(0);
+  assert.equal(g.maxHearts, 6);
+  assert.equal(g.hearts, 6);
+});
+
+test('several levels at once queue one choice after another', () => {
+  const g = leveled();
+  const o = g.spawn({ kind: 'armor', a: 0, d: 12, y: 0, hp: 1 });
+  g.xp = g.xpNext * 0 + 40; // enough for more than one level with the next kill
+  g.setLook({ yaw: 0, pitch: 0 });
+  for (let i = 0; i < 20 && o.alive; i += 1) g.update(0.05, { look: { yaw: 0, pitch: 0, roll: 0 } });
+  assert.ok(g.xpLevel >= 3, `reached Lv ${g.xpLevel}`);
+  const queued = g.pendingChoices;
+  assert.ok(queued >= 2);
+  g.chooseSkill(0);
+  assert.equal(g.choosing, true, 'the next choice opens straight away');
+  assert.equal(g.pendingChoices, queued - 1);
+});
+
+test('options never offer a maxed skill, and supply fills in when needed', () => {
+  const ranks = Object.fromEntries(SKILLS.map((s) => [s.id, s.max]));
+  ranks.rapid = 0;
+  const rng = () => 0.5;
+  const opts = rollOptions(rng, ranks, 3);
+  assert.deepEqual(opts.sort(), ['rapid', 'supply', 'supply'].sort());
+});
+
+test('at the level cap XP turns into score', () => {
+  const g = leveled();
+  g.xpLevel = MAX_XP_LEVEL; g.xpNext = Infinity;
+  const s0 = g.score;
+  shootOne(g);
+  assert.equal(g.xpLevel, MAX_XP_LEVEL);
+  assert.equal(g.choosing, false);
+  assert.ok(g.score > s0 + 5);
 });

@@ -9,15 +9,32 @@ import { createGame, DEG, PULSE_R } from '../lib/game-core.js';
 const RUNS = Number(process.argv[2] || 30);
 const TURN = Number(process.argv[3] || 160) * DEG; // max head speed, rad/s
 const REACT = 0.28; // seconds before the bot notices a new closest enemy
+const NO_SKILLS = process.argv.includes('--no-skills'); // compare against the old rules
+// skill preference: a sensible human order (damage/fire rate first, then safety)
+const PREFER = ['rapid', 'heavy', 'splash', 'chain', 'vital', 'charger', 'wide', 'slow', 'magnet', 'regen', 'focus', 'supply'];
 const DT = 1 / 30;
 
 function play(seed) {
-  const g = createGame({ seed });
+  const g = createGame({ seed, levelUps: !NO_SKILLS });
   g.start();
   let yaw = 0, pitch = 0, focus = null, focusSince = 0;
   let jitterT = 0, jx = 0, jy = 0;
   const rng = (() => { let a = seed * 9301 + 49297; return () => ((a = (a * 9301 + 49297) % 233280) / 233280); })();
+  let pickAt = -1;
   while (g.phase === 'playing' && g.timeAlive < 900) {
+    if (g.choosing) {
+      // a person reads the cards for a moment, then picks by preference
+      if (pickAt < 0) pickAt = g.t + 1.2;
+      if (g.t >= pickAt) {
+        const opts = g.choice.options;
+        let best = 0;
+        for (let i = 1; i < opts.length; i += 1) if (PREFER.indexOf(opts[i]) < PREFER.indexOf(opts[best])) best = i;
+        g.chooseSkill(best);
+        pickAt = -1;
+      }
+      g.update(DT, { look: { yaw, pitch, roll: 0 } });
+      continue;
+    }
     const alive = g.objects.filter((o) => o.alive);
     const closest = alive.sort((a, b) => a.d - b.d)[0] || null;
     if (closest && (!focus || !focus.alive || (closest.id !== focus.id && closest.d < focus.d - 3))) {
@@ -36,7 +53,7 @@ function play(seed) {
     }
     g.update(DT, { look: { yaw, pitch, roll: 0 } });
   }
-  return { time: g.timeAlive, kills: g.kills, wave: g.level, heals: g.healsGained, pulses: g.pulses, score: g.score };
+  return { time: g.timeAlive, kills: g.kills, wave: g.level, heals: g.healsGained, pulses: g.pulses, score: g.score, xpLevel: g.xpLevel };
 }
 
 const results = Array.from({ length: RUNS }, (_, i) => play(1000 + i * 7));
@@ -44,4 +61,4 @@ const med = (k) => { const v = results.map((r) => r[k]).sort((a, b) => a - b); r
 const pct = (k, p) => { const v = results.map((r) => r[k]).sort((a, b) => a - b); return v[Math.min(v.length - 1, Math.floor(v.length * p))]; };
 console.log(`runs=${RUNS} turn=${Math.round(TURN / DEG)}°/s`);
 console.log(`survival s: p10 ${pct('time', 0.1).toFixed(0)}  median ${med('time').toFixed(0)}  p90 ${pct('time', 0.9).toFixed(0)}`);
-console.log(`median kills ${med('kills')}  wave ${med('wave')}  heals ${med('heals')}  pulses ${med('pulses')}  score ${med('score')}`);
+console.log(`median kills ${med('kills')}  wave ${med('wave')}  heals ${med('heals')}  pulses ${med('pulses')}  score ${med('score')}  Lv ${med('xpLevel')} (p90 ${pct('xpLevel', 0.9)})`);

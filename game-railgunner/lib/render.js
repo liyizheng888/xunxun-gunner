@@ -14,6 +14,7 @@ import { cameraBasis, clamp, createView, project, wrapAngle } from './math3d.js'
 import { drawPixelText, pixelTextWidth } from './pixel-font.js';
 import { GAME_NAME, GAME_TAGLINE, RENDER_STYLE, ENEMY_SPRITES } from './config.js';
 import { buildMesh, rotateX, rotateY, VISUAL_SCALE } from './mesh3d.js';
+import { MAX_XP_LEVEL, describeOption } from './skills.js';
 import { ARC_MAX, DEFENSE_R, MAX_HEARTS, PULSE_R } from './game-core.js';
 
 export const GREEN = '#40ff5e';
@@ -569,9 +570,32 @@ function drawEffects(ctx, game, view, basis) {
       bannerRow += 1;
       continue;
     }
+    if (e.type === 'zap') {
+      // chain arc: a jagged white line between the two enemies
+      const a = project([e.x, e.y, e.z], view, basis, 0, roll);
+      const b = project([e.x2, e.y2, e.z2], view, basis, 0, roll);
+      if (a && b) {
+        withAlpha(ctx, k, () => {
+          ctx.strokeStyle = WHITE; ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.moveTo(a.x, a.y);
+          for (let i = 1; i < 4; i += 1) {
+            const f = i / 4;
+            const j = ((i % 2) ? 1 : -1) * 6 * k;
+            ctx.lineTo(a.x + (b.x - a.x) * f + j, a.y + (b.y - a.y) * f - j);
+          }
+          ctx.lineTo(b.x, b.y); ctx.stroke();
+        });
+      }
+      continue;
+    }
+    if (e.type === 'splash') {
+      const p = project([e.x, e.y, e.z], view, basis, 0, roll);
+      if (p) withAlpha(ctx, k * 0.8, () => circle(ctx, p.x, p.y, Math.max(4, (e.r || 1.5) * p.scale * (0.5 + inv * 0.6)), null, GREEN, 1.2));
+      continue;
+    }
     if (e.type === 'pulse') {
       // shock ring sweeping out along the ground, all the way round
-      const d = DEFENSE_R + inv * (PULSE_R - DEFENSE_R + 2);
+      const d = DEFENSE_R + inv * ((e.r || PULSE_R) - DEFENSE_R + 2);
       withAlpha(ctx, k, () => {
         ctx.strokeStyle = WHITE;
         ctx.lineWidth = 3;
@@ -657,8 +681,10 @@ function heartPath(ctx, x, y, s) {
 }
 
 function drawHearts(ctx, game, x, y) {
-  for (let i = 0; i < MAX_HEARTS; i += 1) {
-    const hx = x + i * 19;
+  const slots = game.maxHearts || MAX_HEARTS;
+  const step = slots > 5 ? 16 : 19;
+  for (let i = 0; i < slots; i += 1) {
+    const hx = x + i * step;
     const full = i < game.hearts;
     const fresh = full && i === game.hearts - 1 && game.healFlash > 0;
     const s = fresh ? 16 + 4 * (game.healFlash / 0.9) : 16;
@@ -670,6 +696,23 @@ function drawHearts(ctx, game, x, y) {
       withAlpha(ctx, 0.4, () => { ctx.strokeStyle = GREEN; ctx.lineWidth = 1; ctx.stroke(); });
     }
   }
+}
+
+/** Level + XP progress: "Lv 7 ▕████░░░▏" (MAX at the cap). */
+function drawXpBar(ctx, game, cx, y) {
+  const w = 112, h = 4;
+  const x0 = cx - w / 2 + 14;
+  const lv = game.xpLevel || 1;
+  drawTextRight(ctx, `Lv ${lv}`, x0 - 6, y, 11, lv >= MAX_XP_LEVEL ? WHITE : GREEN, 0.9);
+  const base = ctx.globalAlpha;
+  ctx.globalAlpha = base * 0.4; ctx.strokeStyle = GREEN; ctx.lineWidth = 1; rectStroke(ctx, x0, y - h / 2 - 1, w, h + 2);
+  const k = lv >= MAX_XP_LEVEL ? 1 : clamp((game.xp || 0) / (game.xpNext || 1), 0, 1);
+  const hot = game.choosing || lv >= MAX_XP_LEVEL;
+  ctx.globalAlpha = base * (hot ? 0.75 + 0.25 * Math.sin(game.t * 6) : 0.9);
+  ctx.fillStyle = hot ? WHITE : GREEN;
+  if (k > 0) ctx.fillRect(x0 + 1, y - h / 2, (w - 2) * k, h);
+  ctx.globalAlpha = base;
+  if (lv >= MAX_XP_LEVEL) drawText(ctx, 'MAX', x0 + w + 6, y, 10, WHITE, 0.8);
 }
 
 /** Arrows on the screen edge for enemies outside the view, brightest when closest. */
@@ -810,12 +853,16 @@ function drawHud(ctx, game, view, basis) {
   const scoreText = String(Math.round(game.score)).padStart(5, '0');
   drawPixelText(ctx, scoreText, width - 16 - pixelTextWidth(scoreText, 2), 12, 2, GREEN);
   if (game.combo > 1) {
-    const mult = (1 + Math.min(game.combo, 20) * 0.1).toFixed(1);
+    const mult = (1 + Math.min(game.combo, 20 + 10 * ((game.skills && game.skills.focus) || 0)) * 0.1).toFixed(1);
     drawTextRight(ctx, `连击 ${game.combo} ×${mult}`, width - 16, 40, 12, GREEN, 0.85);
   }
 
-  // wave + time, quietly at the top centre
+  // wave + time, quietly at the top centre, with the XP bar under it
   drawTextCentered(ctx, `第 ${game.level} 波 · ${formatTime(game.timeAlive)}`, width / 2, 14, 11, GREEN, 0.55);
+  drawXpBar(ctx, game, width / 2, 30);
+  if (game.timeAlive < 7 && !game.choosing) {
+    drawTextCentered(ctx, '双击镜腿：暂停 · 前后滑动：校准正前方', width / 2, 106, 11, GREEN, 0.55 * clamp((7 - game.timeAlive) / 2, 0, 1));
+  }
 
   // pulse gauge bottom-left
   const gx = 18, gy = height - 24, gw = 92;
@@ -879,13 +926,7 @@ function drawOverlay(ctx, game, view, opts) {
     drawText(ctx, text, width / 2 - 96, y, 14, GREEN, 0.9);
   };
 
-  if (opts.paused) {
-    glowText('已暂停', 140, 30);
-    rule(166, 180);
-    drawTextCentered(ctx, '轻拍继续', width / 2, 196, 15, GREEN);
-    drawTextCentered(ctx, '前后滑动：重新校准正前方', width / 2, 222, 13, GREEN, 0.6);
-    return;
-  }
+  if (opts.paused) return; // the pause menu (drawOptionMenu) covers it
   if (opts.calibrating) {
     glowText('校准中', 136, 26);
     rule(162, 200);
@@ -913,14 +954,158 @@ function drawOverlay(ctx, game, view, opts) {
     rule(114, 220);
     glowText(`得分 ${game.score}`, 146, 24);
     drawTextCentered(ctx, `最高 ${game.best}`, width / 2, 176, 13, GREEN);
-    drawTextCentered(ctx, `坚守 ${formatTime(game.timeAlive)} · 第 ${game.level} 波 · 击杀 ${game.kills}`, width / 2, 198, 12, GREEN);
+    drawTextCentered(ctx, `坚守 ${formatTime(game.timeAlive)} · 第 ${game.level} 波 · 击杀 ${game.kills} · Lv ${game.xpLevel || 1}`, width / 2, 198, 12, GREEN);
     drawTextCentered(ctx, `最高连击 ${game.comboMax} · 回血 ${game.healsGained} 次 · 脉冲 ${game.pulses} 次`, width / 2, 218, 12, GREEN, 0.75);
     if (opts.rankText) drawTextCentered(ctx, opts.rankText, width / 2, 240, 12, GREEN);
     if (opts.newMedals && opts.newMedals.length) drawTextCentered(ctx, `新勋章：${opts.newMedals.join('、')}`, width / 2, 258, 13, GREEN);
-    const pulse = 0.72 + 0.28 * Math.sin(game.t * 3.4);
-    glowText('轻拍再来一局', 290, 19, pulse);
-    drawTextCentered(ctx, '前后滑动：返回主页', width / 2, 318, 11, GREEN, 0.5);
+    if (opts.optionMenu && opts.optionMenu.kind === 'over') {
+      drawOptionRow(ctx, game, view, opts.optionMenu, 292);
+      drawTextCentered(ctx, '前后滑动选择 · 轻拍确认', width / 2, 326, 10, GREEN, 0.5);
+    } else {
+      const pulse = 0.72 + 0.28 * Math.sin(game.t * 3.4);
+      glowText('双击镜腿', 288, 18, pulse);
+      drawTextCentered(ctx, '再来一局 / 返回主页', width / 2, 314, 12, GREEN, 0.6);
+    }
   }
+}
+
+/** A highlighted option box (shared by menus): corner brackets + soft fill. */
+function optionBox(ctx, game, x, y, w, h, label, on) {
+  const base = ctx.globalAlpha;
+  if (on) {
+    ctx.globalAlpha = base * (0.1 + 0.04 * Math.sin(game.t * 4)); ctx.fillStyle = GREEN; ctx.fillRect(x, y, w, h);
+    ctx.globalAlpha = base * 0.95; ctx.strokeStyle = GREEN; ctx.lineWidth = 1.5;
+    const c = 7;
+    ctx.beginPath();
+    ctx.moveTo(x + c, y); ctx.lineTo(x, y); ctx.lineTo(x, y + c);
+    ctx.moveTo(x + w - c, y); ctx.lineTo(x + w, y); ctx.lineTo(x + w, y + c);
+    ctx.moveTo(x + c, y + h); ctx.lineTo(x, y + h); ctx.lineTo(x, y + h - c);
+    ctx.moveTo(x + w - c, y + h); ctx.lineTo(x + w, y + h); ctx.lineTo(x + w, y + h - c);
+    ctx.stroke();
+  } else {
+    ctx.globalAlpha = base * 0.3; ctx.strokeStyle = GREEN; ctx.lineWidth = 1; rectStroke(ctx, x, y, w, h);
+  }
+  ctx.globalAlpha = base;
+  drawTextCentered(ctx, label, x + w / 2, y + h / 2, on ? 16 : 15, on ? WHITE : GREEN, on ? 1 : 0.6);
+}
+
+/** Two options side by side (result screen). */
+function drawOptionRow(ctx, game, view, menu, y) {
+  const w = 132, h = 32, gap = 20;
+  const x0 = view.width / 2 - w - gap / 2;
+  menu.items.forEach((it, i) => optionBox(ctx, game, x0 + i * (w + gap), y - h / 2, w, h, it.label, i === menu.index));
+}
+
+/** Pause menu: dims the frozen run, Continue / Home stacked in the centre. */
+function drawOptionMenu(ctx, game, view, menu) {
+  const { width, height } = view;
+  const base = ctx.globalAlpha;
+  ctx.globalAlpha = base * 0.62; ctx.fillStyle = '#000000'; ctx.fillRect(0, 0, width, height); // black = dimmer on the glasses
+  ctx.globalAlpha = base;
+  drawTextCentered(ctx, '已暂停', width / 2, 92, 28, GREEN);
+  drawTextCentered(ctx, `Lv ${game.xpLevel || 1} · 第 ${game.level} 波 · ${game.score} 分`, width / 2, 122, 12, GREEN, 0.65);
+  const w = 180, h = 34;
+  menu.items.forEach((it, i) => optionBox(ctx, game, width / 2 - w / 2, 152 + i * (h + 14), w, h, it.label, i === menu.index));
+  drawTextCentered(ctx, '前后滑动选择 · 轻拍确认', width / 2, 266, 11, GREEN, 0.55);
+}
+
+/** Small vector icons for the skill cards (cheap: a few strokes each). */
+function skillIcon(ctx, id, x, y, color) {
+  ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 2;
+  ctx.beginPath();
+  switch (id) {
+    case 'rapid':
+      for (let i = -1; i <= 1; i += 1) { ctx.moveTo(x + i * 8 - 4, y - 8); ctx.lineTo(x + i * 8 + 3, y); ctx.lineTo(x + i * 8 - 4, y + 8); }
+      break;
+    case 'heavy':
+      ctx.moveTo(x - 10, y - 6); ctx.lineTo(x + 4, y - 6); ctx.lineTo(x + 11, y); ctx.lineTo(x + 4, y + 6); ctx.lineTo(x - 10, y + 6); ctx.closePath();
+      ctx.moveTo(x - 5, y - 6); ctx.lineTo(x - 5, y + 6);
+      break;
+    case 'magnet':
+      ctx.arc(x, y - 1, 9, Math.PI, 0); ctx.moveTo(x - 9, y - 1); ctx.lineTo(x - 9, y + 9); ctx.moveTo(x + 9, y - 1); ctx.lineTo(x + 9, y + 9);
+      ctx.moveTo(x - 12, y + 9); ctx.lineTo(x - 6, y + 9); ctx.moveTo(x + 6, y + 9); ctx.lineTo(x + 12, y + 9);
+      break;
+    case 'charger':
+      ctx.moveTo(x + 3, y - 12); ctx.lineTo(x - 6, y + 1); ctx.lineTo(x + 1, y + 1); ctx.lineTo(x - 3, y + 12); ctx.lineTo(x + 7, y - 2); ctx.lineTo(x, y - 2); ctx.closePath();
+      break;
+    case 'wide':
+      ctx.arc(x, y, 4, 0, Math.PI * 2); ctx.moveTo(x + 9, y); ctx.arc(x, y, 9, 0, Math.PI * 2); ctx.moveTo(x + 13, y); ctx.arc(x, y, 13, -0.6, 0.6);
+      ctx.moveTo(x - 13 * Math.cos(0.6), y - 13 * Math.sin(0.6)); ctx.arc(x, y, 13, Math.PI - 0.6, Math.PI + 0.6);
+      break;
+    case 'vital': case 'regen': case 'supply':
+      ctx.stroke(); heartPath(ctx, x - 2, y + 1, 18); ctx.stroke(); ctx.beginPath();
+      if (id === 'vital') { ctx.moveTo(x + 10, y - 10); ctx.lineTo(x + 10, y - 2); ctx.moveTo(x + 6, y - 6); ctx.lineTo(x + 14, y - 6); }
+      if (id === 'regen') { ctx.arc(x + 10, y - 6, 5, -0.5, Math.PI * 1.4); }
+      if (id === 'supply') { ctx.moveTo(x - 2, y - 4); ctx.lineTo(x - 2, y + 4); ctx.moveTo(x - 6, y); ctx.lineTo(x + 2, y); }
+      break;
+    case 'slow':
+      ctx.moveTo(x - 8, y - 11); ctx.lineTo(x + 8, y - 11); ctx.lineTo(x - 8, y + 11); ctx.lineTo(x + 8, y + 11); ctx.closePath();
+      break;
+    case 'splash':
+      for (let i = 0; i < 8; i += 1) { const a = (i / 8) * Math.PI * 2; ctx.moveTo(x + Math.cos(a) * 4, y + Math.sin(a) * 4); ctx.lineTo(x + Math.cos(a) * (i % 2 ? 9 : 13), y + Math.sin(a) * (i % 2 ? 9 : 13)); }
+      break;
+    case 'chain':
+      ctx.moveTo(x - 12, y + 6); ctx.lineTo(x - 4, y - 4); ctx.lineTo(x + 1, y + 4); ctx.lineTo(x + 6, y - 6); ctx.lineTo(x + 12, y + 2);
+      ctx.moveTo(x - 9, y + 6); ctx.arc(x - 12, y + 6, 3, 0, Math.PI * 2); ctx.moveTo(x + 15, y + 2); ctx.arc(x + 12, y + 2, 3, 0, Math.PI * 2);
+      break;
+    case 'focus':
+      ctx.moveTo(x - 9, y - 9); ctx.lineTo(x + 9, y + 9); ctx.moveTo(x + 9, y - 9); ctx.lineTo(x - 9, y + 9);
+      ctx.moveTo(x + 13, y - 12); ctx.lineTo(x + 13, y - 4);
+      break;
+    default:
+      ctx.arc(x, y, 9, 0, Math.PI * 2);
+  }
+  ctx.stroke();
+}
+
+/** Level-up: the run is frozen; three skill cards, swipe to pick, tap to take. */
+function drawLevelUp(ctx, game, view) {
+  const { width, height } = view;
+  const choice = game.choice;
+  if (!choice) return;
+  const base = ctx.globalAlpha;
+  ctx.globalAlpha = base * 0.66; ctx.fillStyle = '#000000'; ctx.fillRect(0, 0, width, height);
+  ctx.globalAlpha = base;
+  const lv = game.xpLevel - game.pendingChoices + 1;
+  const pulse = 0.8 + 0.2 * Math.sin(game.t * 5);
+  drawTextCentered(ctx, `升级！Lv ${lv}`, width / 2 - 1, 52, 26, GREEN, 0.25);
+  drawTextCentered(ctx, `升级！Lv ${lv}`, width / 2 + 1, 52, 26, GREEN, 0.25);
+  drawTextCentered(ctx, `升级！Lv ${lv}`, width / 2, 52, 26, WHITE, pulse);
+  drawTextCentered(ctx, game.pendingChoices > 1 ? `选择一项技能 · 还有 ${game.pendingChoices - 1} 次升级` : '选择一项技能', width / 2, 80, 12, GREEN, 0.7);
+
+  const cw = 134, ch = 170, gap = 10;
+  const x0 = (width - (cw * 3 + gap * 2)) / 2;
+  choice.options.forEach((id, i) => {
+    const card = describeOption(id, game.skills);
+    const on = i === choice.index;
+    const x = x0 + i * (cw + gap);
+    const y = 98 - (on ? 4 : 0);
+    // frame
+    ctx.globalAlpha = base * (on ? 0.12 : 0.05); ctx.fillStyle = GREEN; ctx.fillRect(x, y, cw, ch);
+    ctx.globalAlpha = base * (on ? 1 : 0.4); ctx.strokeStyle = on ? WHITE : GREEN; ctx.lineWidth = on ? 1.6 : 1; rectStroke(ctx, x, y, cw, ch);
+    ctx.globalAlpha = base * (on ? 1 : 0.6);
+    skillIcon(ctx, card.icon, x + cw / 2, y + 36, on ? WHITE : GREEN);
+    ctx.globalAlpha = base;
+    drawTextCentered(ctx, card.name, x + cw / 2, y + 74, on ? 16 : 15, on ? WHITE : GREEN, on ? 1 : 0.75);
+    // rank pips: owned filled, the one you'd get outlined bright
+    if (Number.isFinite(card.max)) {
+      const pw = 10;
+      const px0 = x + cw / 2 - ((card.max - 1) * pw) / 2;
+      for (let k = 0; k < card.max; k += 1) {
+        const owned = k < card.rank;
+        const next = k === card.rank;
+        ctx.globalAlpha = base * (owned ? 0.9 : next ? (on ? pulse : 0.7) : 0.25);
+        circle(ctx, px0 + k * pw, y + 98, 3, owned ? GREEN : null, next ? WHITE : GREEN, 1);
+      }
+      ctx.globalAlpha = base;
+    } else {
+      drawTextCentered(ctx, '随时可选', x + cw / 2, y + 98, 10, GREEN, 0.5);
+    }
+    // description, split into two lines at "·"
+    const parts = card.text.split(' · ');
+    parts.slice(0, 2).forEach((t, k) => drawTextCentered(ctx, t, x + cw / 2, y + 124 + k * 18, 11, GREEN, on ? 0.95 : 0.6));
+  });
+  drawTextCentered(ctx, '前后滑动选择 · 轻拍确认', width / 2, height - 54, 12, GREEN, 0.6);
 }
 
 function drawTutorial(ctx, tutorial, view) {
@@ -1292,6 +1477,9 @@ export function draw(ctx, game, options = {}) {
   const style = opts.style || RENDER_STYLE;
   LOW_FX = !!opts.lowFx;
   DETAIL = QUALITY[opts.quality === 0 || opts.quality === 1 ? opts.quality : 2];
+  // behind the level-up cards or the pause menu the frozen world is dimmed:
+  // draw it at the lowest detail
+  if (game.choosing || (opts.optionMenu && opts.optionMenu.kind === 'pause')) DETAIL = QUALITY[0];
   ctx.globalAlpha = 1;
   ctx.fillStyle = '#000000';
   ctx.fillRect(0, 0, view.width, view.height);
@@ -1323,6 +1511,9 @@ export function draw(ctx, game, options = {}) {
     }
   }
   drawOverlay(ctx, game, view, opts);
+  if (game.phase === 'playing' && game.choosing) drawLevelUp(ctx, game, view);
+  if (opts.optionMenu && opts.optionMenu.kind === 'pause') drawOptionMenu(ctx, game, view, opts.optionMenu);
+  if (opts.toast) drawTextCentered(ctx, opts.toast, view.width / 2, 106, 14, WHITE, 0.9);
 }
 
 export { DEFAULT_VIEW };

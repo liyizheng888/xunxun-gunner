@@ -37,6 +37,10 @@ export const FRAME_SLOW_MS = 1000 / 30;
 const SLOW_IF_AVG_MS = 9;   // average JS time per frame above this -> 30 fps
 const FAST_IF_AVG_MS = 4.5; // ...and below this for 4 s -> back to 60 fps
 const STATIC_MS = 250;      // idle redraw rate for static screens
+// Temple taps. One physical tap can arrive as GlobalHook + Enter a few ms
+// apart (counted once); two taps within DOUBLE_TAP_MS are a double tap.
+export const DUP_TAP_MS = 90;
+export const DOUBLE_TAP_MS = 320;
 const LOWER_Q_IF_AVG_MS = 20; // even at 30 fps a frame costs more than this -> less monster detail
 const RAISE_Q_IF_AVG_MS = 8;
 const raf = () => (typeof globalThis.requestAnimationFrame === 'function' ? globalThis.requestAnimationFrame : null);
@@ -70,7 +74,10 @@ export function createRailGunner() {
       this.look = { yaw: 0, pitch: 0, roll: 0 };
       this.timer = null;      // pending frame: { raf } or { timeout }
       this.menuIndex = 0;
-      this.templeTapTimer = null;
+      this.menu = null;          // pause / result options: { kind, items, index, openedAt }
+      this.tapTimer = null;      // pending single tap while waiting for a possible double
+      this.lastRawTapAt = 0;
+      this.choiceOpenedAt = 0;
       this.frameMs = raf() ? FRAME_FAST_MS : FRAME_SLOW_MS;
       this.frameCost = 0;     // moving average of JS time per frame (ms)
       this.fastSince = 0;
@@ -325,7 +332,7 @@ export function createRailGunner() {
     },
 
     isHome() {
-      return this.screen === 'game' && this.game.phase === 'ready' && !(this.tutorial && this.tutorial.state.active) && !this.paused;
+      return this.screen === 'game' && this.game.phase === 'ready' && !(this.tutorial && this.tutorial.state.active) && !this.paused && !this.menu;
     },
 
     activateMenu() {
@@ -404,7 +411,8 @@ export function createRailGunner() {
       const t = now();
       const usingRaf = !!raf();
       // pace: under rAF skip host frames until our interval has passed
-      const interval = this.isStaticScreen() ? STATIC_MS : this.frameMs;
+      const overlay = !!this.menu || this.game.choosing; // frozen world + cards: 30 fps is plenty
+      const interval = this.isStaticScreen() ? STATIC_MS : overlay ? Math.max(this.frameMs, FRAME_SLOW_MS) : this.frameMs;
       if (this.lastFrameAt && t - this.lastFrameAt < interval - 2 && !(this.isStaticScreen() && this.dirty)) {
         this.schedule(usingRaf && !this.isStaticScreen() ? 0 : interval - (t - this.lastFrameAt));
         return;
@@ -414,7 +422,7 @@ export function createRailGunner() {
       // adapt the frame rate to what this device can actually sustain
       const cost = now() - t;
       this.frameCost = this.frameCost ? this.frameCost * 0.92 + cost * 0.08 : cost;
-      if (usingRaf && !this.isStaticScreen()) {
+      if (usingRaf && !this.isStaticScreen() && !overlay) {
         if (this.frameMs === FRAME_FAST_MS && this.frameCost > SLOW_IF_AVG_MS) {
           this.frameMs = FRAME_SLOW_MS;
           this.fastSince = 0;
@@ -520,6 +528,8 @@ export function createRailGunner() {
         lowFx: true,
         quality: this.quality,
         menu: this.isHome() ? { items: this.menuItems(), index: this.menuIndex } : null,
+        optionMenu: this.menu,
+        toast: this.toast && now() < this.toast.until ? this.toast.text : '',
         account: {
           signedIn: !!this.auth.state.profile,
           name: this.auth.state.profile ? String(this.auth.state.profile.userName || '玩家') : '',
@@ -537,6 +547,7 @@ export function createRailGunner() {
       this.visible = false;
       this.cancelTempleTap();
       this.cancelFrame();
+      if (this.tapTimer) { clearTimeout(this.tapTimer); this.tapTimer = null; }
       this.stopSensor();
       try { this.sfx.stopMusic(); } catch { /* ignore */ }
     },
@@ -558,15 +569,104 @@ export function createRailGunner() {
       this.newMedals = [];
     },
 
-    onTap() {
+    /** True while a single tap must wait to see whether a second one follows. */
+    wantsDoubleTap() {
+      return this.screen === 'game' && this.game.phase === 'playing' && !this.game.choosing
+        && !this.menu && !(this.tutorial && this.tutorial.state.active);
+    },
+
+    onRawTap() {
       if (!this.visible) return;
       const t = now();
-      if (t - (this.lastTapAt || 0) < 250) return; // a temple tap may arrive as both GlobalHook and Enter
-      this.lastTapAt = t;
+      if (t - this.lastRawTapAt < DUP_TAP_MS) return; // same physical tap, second key code
+      this.lastRawTapAt = t;
+      if (this.tapTimer) {
+        clearTimeout(this.tapTimer);
+        this.tapTimer = null;
+        this.onDoubleTap();
+        return;
+      }
+      if (this.wantsDoubleTap()) {
+        this.tapTimer = setTimeout(() => {
+          this.tapTimer = null;
+          if (this.wantsDoubleTap()) this.onTap(); // context may have changed (level-up opened)
+        }, DOUBLE_TAP_MS);
+        return;
+      }
+      this.onTap();
+    },
+
+    /** Double tap during a run (or on the result screen): Continue / Home. */
+    onDoubleTap() {
+      if (this.game.phase === 'playing' && !this.game.choosing && !this.menu) this.openMenu('pause');
+      else if (this.game.phase === 'over' && !this.menu) this.openMenu('over');
+    },
+
+    openMenu(kind) {
+      this.menu = {
+        kind,
+        items: kind === 'pause'
+          ? [{ id: 'continue', label: '继续' }, { id: 'home', label: '返回主页' }]
+          : [{ id: 'continue', label: '再来一局' }, { id: 'home', label: '返回主页' }],
+        index: 0,
+        openedAt: now(),
+      };
+      if (kind === 'pause') { this.paused = true; this.sfx.stopMusic(); }
+      this.sfx.play('calibrate');
+      this.paint();
+    },
+
+    selectMenu() {
+      const m = this.menu;
+      if (!m) return;
+      const item = m.items[m.index];
+      this.menu = null;
+      this.sfx.play('calibrate');
+      if (m.kind === 'pause' && item.id === 'continue') {
+        this.paused = false;
+        this.last = now();
+        this.sfx.resume();
+        this.sfx.startMusic();
+        this.game.invuln = Math.max(this.game.invuln, 0.6);
+        this.status = '继续';
+      } else if (item.id === 'continue') {
+        this.pendingStart = true;
+        this.continueFirstRun();
+      } else {
+        // home: an abandoned run is not submitted
+        this.paused = false;
+        this.sfx.stopMusic();
+        this.game.reset();
+        this.lastPhase = 'ready';
+        this.goHome();
+      }
+      this.paint();
+    },
+
+    onTap() {
+      if (!this.visible) return;
       this.sfx.revive();
+      // option menus (pause / result)
+      if (this.menu) {
+        if (now() - this.menu.openedAt < DOUBLE_TAP_MS) return; // the tail of the double tap
+        this.selectMenu();
+        return;
+      }
+      // level-up cards
+      if (this.game.choosing) {
+        if (now() - this.choiceOpenedAt < 450) return; // don't pick by accident mid-burst
+        this.game.chooseSkill();
+        this.paint();
+        return;
+      }
       if (this.screen === 'sens') {
+        // tap leaves the test: save a finished result, otherwise keep the old one
         const st = this.sensState;
-        if (st && st.state.done) this.finishSensitivity();
+        if (st && !st.state.done) {
+          if (this.pendingStart || !this.sensStored) st.skip(); // first play: skip keeps what was measured
+          else { this.sensState = null; this.goHome(); return; }
+        }
+        this.finishSensitivity();
         return;
       }
       if (this.tutorial && this.tutorial.state.active) {
@@ -575,25 +675,12 @@ export function createRailGunner() {
         this.paint();
         return;
       }
-      if (this.screen === 'medals') { this.goHome(); return; }
-      if (this.screen === 'board') {
-        if (!this.auth.state.profile) this.doLogin();
-        else this.refreshBoard();
-        return;
-      }
+      if (this.screen === 'medals' || this.screen === 'board') { this.goHome(); return; }
       if (this.isHome()) { this.activateMenu(); return; }
-      if (this.paused) {
-        this.paused = false;
-        this.last = now();
-        this.sfx.resume();
-        if (this.game.phase === 'playing') this.sfx.startMusic();
-        this.status = '头部追踪正常';
-        return;
-      }
+      if (this.paused && this.game.phase === 'playing') { this.openMenu('pause'); return; }
       if (!this.base) { this.status = '等待姿态数据'; return; }
       if (this.game.phase === 'over') {
-        this.pendingStart = true;
-        this.continueFirstRun();
+        this.openMenu('over'); // single or double tap on the result screen shows the options
       } else if (!this.game.pulse()) {
         this.sfx.play('empty'); // not charged yet: a short dull click, nothing else
       }
@@ -601,29 +688,34 @@ export function createRailGunner() {
 
     onSwipe(dir = 1) {
       if (!this.visible) return;
-      if (this.screen === 'sens') {
-        if (this.sensState) this.sensState.skip();
-        this.finishSensitivity();
+      if (this.menu) {
+        const n = this.menu.items.length;
+        this.menu.index = (this.menu.index + (dir < 0 ? -1 : 1) + n) % n;
+        this.sfx.play('warn', dir < 0 ? -1 : 1);
+        this.paint();
         return;
       }
+      if (this.game.choosing) {
+        this.game.moveChoice(dir);
+        this.sfx.play('warn', dir < 0 ? -1 : 1);
+        this.paint();
+        return;
+      }
+      if (this.screen === 'sens' || this.screen === 'board' || this.screen === 'medals') return; // tap returns
       if (this.tutorial && this.tutorial.state.active) {
         this.tutorial.skip();
         this.finishTutorial();
         return;
       }
       if (this.game.phase === 'playing' && this.screen === 'game') {
-        if (!this.paused) {
-          this.paused = true;
-          this.sfx.stopMusic();
-          this.status = '已暂停';
-        } else {
-          this.recalibrate();
-          this.sfx.play('calibrate');
-          this.status = '已重新校准 · 轻拍继续';
-        }
+        // during a run a swipe re-centres "straight ahead" on where you look now
+        this.recalibrate();
+        this.sfx.play('calibrate');
+        this.toast = { text: '已校准正前方', until: now() + 1200 };
         return;
       }
-      // home: move the highlight; other screens: back to home
+      if (this.game.phase === 'over') return; // tap or double tap opens the options
+      // home: move the highlight
       if (this.isHome()) {
         const n = this.menuItems().length;
         this.menuIndex = (this.menuIndex + (dir < 0 ? -1 : 1) + n) % n;
@@ -631,7 +723,6 @@ export function createRailGunner() {
         this.paint();
         return;
       }
-      this.goHome();
     },
 
     // A temple swipe arrives as GlobalHook followed by ArrowUp/ArrowDown within
@@ -657,13 +748,7 @@ export function createRailGunner() {
       const code = event.code || event.key;
       if (code === 'GlobalHook') {
         if (event.preventDefault) event.preventDefault();
-        this.scheduleTempleTap();
-      } else if (code === 'Enter') {
-        if (event.preventDefault) event.preventDefault();
-        // Enter is a real confirm (or the second half of a tap); never treat
-        // it as a swipe.
-        this.cancelTempleTap();
-        this.onTap();
+        this.onRawTap();
       } else if (code === 'ArrowUp' || code === 'ArrowDown') {
         if (event.preventDefault) event.preventDefault();
         this.cancelTempleTap();
@@ -674,9 +759,8 @@ export function createRailGunner() {
 
     onHostBlur() {
       this.focused = false;
-      if (this.game.phase === 'playing') this.paused = true;
+      if (this.game.phase === 'playing' && !this.menu && !this.game.choosing) this.openMenu('pause');
       this.sfx.stopMusic();
-      this.status = '已暂停';
     },
 
     onHostFocus() {
@@ -736,6 +820,8 @@ export function createRailGunner() {
           case 'pulse': this.sfx.play('pulse'); break;
           case 'warn': this.sfx.play('warn', e.side); break;
           case 'level': this.sfx.play('level', e.widened); break;
+          case 'levelup': this.choiceOpenedAt = now(); this.sfx.play('levelup'); break;
+          case 'skill': this.sfx.play('skill'); break;
           case 'over':
             this.sfx.stopMusic();
             this.sfx.play('over');

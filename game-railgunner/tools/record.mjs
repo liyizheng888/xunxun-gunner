@@ -107,10 +107,24 @@ class CompactRecorder {
 // Human-limited bot: capped head speed, reaction delay, slight aim wobble,
 // chases the closest enemy, pulses when 3+ enemies are in range or one is
 // about to reach the ring. It turns through the play arc, never the empty rear.
+const PREFER = ['rapid', 'heavy', 'splash', 'chain', 'vital', 'charger', 'wide', 'slow', 'magnet', 'regen', 'focus', 'supply'];
 function makeBot(game) {
-  let yaw = 0, pitch = 0, focus = null, focusAt = -1, t = 0;
+  let yaw = 0, pitch = 0, focus = null, focusAt = -1, t = 0, cardsAt = -1, lastMove = 0;
   function step() {
     t += DT;
+    if (game.choosing) {
+      // read the cards, swipe to the preferred one, tap
+      if (cardsAt < 0) { cardsAt = t; lastMove = t; }
+      const opts = game.choice.options;
+      let want = 0;
+      for (let i = 1; i < opts.length; i += 1) if (PREFER.indexOf(opts[i]) < PREFER.indexOf(opts[want])) want = i;
+      if (t - cardsAt > 0.9 && game.choice.index !== want && t - lastMove > 0.45) {
+        game.moveChoice(want > game.choice.index ? 1 : -1); lastMove = t;
+      } else if (t - cardsAt > 1.6 && game.choice.index === want && t - lastMove > 0.5) {
+        game.chooseSkill(); tapAt = frameIndex; cardsAt = -1;
+      }
+      return { look: { yaw, pitch, roll: 0 } };
+    }
     const alive = game.objects.filter((o) => o.alive).sort((a, b) => a.d - b.d);
     const closest = alive[0] || null;
     if (closest && (!focus || !focus.alive || (closest !== focus && closest.d < focus.d - 3))) {
