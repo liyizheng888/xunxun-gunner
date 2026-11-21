@@ -118,6 +118,44 @@ test('home swipe: GlobalHook + ArrowDown moves the menu without opening the item
   } finally { close(page); }
 });
 
+test('level-up cards: GlobalHook + Arrow moves the choice without taking it', async () => {
+  const { page } = await harness();
+  try {
+    await startRun(page);
+    page.game.xp = page.game.xpNext - 1;
+    page.game.spawnIn = 1e9;
+    page.game.spawn({ kind: 'drone', a: 0, d: 10, y: 0 });
+    page.game.setLook({ yaw: 0, pitch: 0 });
+    for (let i = 0; i < 20 && !page.game.choosing; i += 1) page.game.update(0.05, { look: { yaw: 0, pitch: 0, roll: 0 } });
+    assert.equal(page.game.choosing, true);
+    await wait(480);
+    const before = page.game.choice.index;
+    key(page, 'GlobalHook');
+    key(page, 'ArrowDown');
+    await wait(200);
+    assert.equal(page.game.choosing, true, 'the card was not taken by the swipe');
+    assert.equal(page.game.choice.index, (before + 1) % 3, 'the highlight moved');
+  } finally { close(page); }
+});
+
+test('pause menu: GlobalHook + Arrow moves without selecting Continue', async () => {
+  const { page } = await harness();
+  try {
+    await startRun(page);
+    key(page, 'GlobalHook');
+    await wait(150);
+    key(page, 'GlobalHook');
+    assert.ok(page.menu && page.menu.kind === 'pause');
+    await wait(400);
+    key(page, 'GlobalHook');
+    key(page, 'ArrowDown');
+    await wait(200);
+    assert.ok(page.menu, 'menu stays open');
+    assert.equal(page.menu.index, 1, 'highlight moved to Home');
+    assert.equal(page.paused, true);
+  } finally { close(page); }
+});
+
 test('frame pacing: slow frames drop to 30 fps, then lower monster detail', async () => {
   const { page } = await harness();
   const prevRaf = globalThis.requestAnimationFrame;
@@ -227,6 +265,7 @@ test('double tap in a run pauses with Continue / Home; swipe picks, tap confirms
     assert.ok(page.menu);
     await wait(DOUBLE + 40);
     key(page, 'GlobalHook'); // Continue
+    await wait(170);
     assert.equal(page.menu, null);
     assert.equal(page.paused, false);
     assert.equal(page.game.phase, 'playing');
@@ -237,6 +276,7 @@ test('double tap in a run pauses with Continue / Home; swipe picks, tap confirms
     assert.equal(page.menu.index, 1);
     await wait(DOUBLE + 40);
     key(page, 'GlobalHook');
+    await wait(170);
     assert.equal(page.game.phase, 'ready');
     assert.equal(page.isHome(), true);
   } finally { close(page); }
@@ -255,6 +295,7 @@ test('after a game: tap or double tap shows Play again / Home', async () => {
     assert.deepEqual(page.menu.items.map((i) => i.label), ['再来一局', '返回主页']);
     await wait(DOUBLE + 40);
     key(page, 'GlobalHook');
+    await wait(170);
     assert.equal(page.game.phase, 'playing', 'play again');
   } finally { close(page); }
 });
@@ -290,6 +331,7 @@ test('level-up cards: swipe moves the highlight, tap takes the skill and resumes
     await wait(480);
     const id = page.game.choice.options[page.game.choice.index];
     key(page, 'GlobalHook');
+    await wait(170);
     assert.equal(page.game.choosing, false);
     assert.ok(id === 'supply' || page.game.skills[id] === 1);
   } finally { close(page); }

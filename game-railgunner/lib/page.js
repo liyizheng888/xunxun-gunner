@@ -751,7 +751,9 @@ export function createRailGunner() {
         // On the home menu a swipe starts with GlobalHook too. Give the
         // following ArrowUp/ArrowDown a beat to arrive before treating it as
         // a tap, otherwise swiping would activate the highlighted item.
-        if (this.isHome()) this.scheduleTempleTap();
+        const deferred = this.isHome() || this.game.choosing || !!this.menu
+          || (this.tutorial && this.tutorial.state.active);
+        if (deferred) this.scheduleTempleTap();
         else this.onRawTap();
       } else if (code === 'Enter') {
         if (event.preventDefault) event.preventDefault();
