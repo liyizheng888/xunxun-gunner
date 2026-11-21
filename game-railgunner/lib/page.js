@@ -4,6 +4,7 @@
 import wx from 'wx';
 import { createGame } from './game-core.js';
 import { draw } from './render.js';
+import { createTempleInput } from './temple.js';
 import { isValidQuaternion, relativePose } from './pose.js';
 import { createAuth } from './auth.js';
 import { createLeaderboard } from './leaderboard.js';
@@ -37,10 +38,6 @@ export const FRAME_SLOW_MS = 1000 / 30;
 const SLOW_IF_AVG_MS = 9;   // average JS time per frame above this -> 30 fps
 const FAST_IF_AVG_MS = 4.5; // ...and below this for 4 s -> back to 60 fps
 const STATIC_MS = 250;      // idle redraw rate for static screens
-// Temple taps. One physical tap can arrive as GlobalHook + Enter a few ms
-// apart (counted once); two taps within DOUBLE_TAP_MS are a double tap.
-export const DUP_TAP_MS = 90;
-export const DOUBLE_TAP_MS = 320;
 const LOWER_Q_IF_AVG_MS = 20; // even at 30 fps a frame costs more than this -> less monster detail
 const RAISE_Q_IF_AVG_MS = 8;
 const raf = () => (typeof globalThis.requestAnimationFrame === 'function' ? globalThis.requestAnimationFrame : null);
@@ -75,8 +72,14 @@ export function createRailGunner() {
       this.timer = null;      // pending frame: { raf } or { timeout }
       this.menuIndex = 0;
       this.menu = null;          // pause / result options: { kind, items, index, openedAt }
-      this.tapTimer = null;      // pending single tap while waiting for a possible double
-      this.lastRawTapAt = 0;
+      // temple gestures: tap / double tap / swipe / back, from the key event sequences
+      this.temple = createTempleInput({
+        onTap: () => this.onTap(),
+        onDoubleTap: () => this.onDoubleTap(),
+        onSwipe: (dir) => this.onSwipe(dir),
+        onBack: (act) => this.onBack(act),
+        now,
+      });
       this.choiceOpenedAt = 0;
       this.frameMs = raf() ? FRAME_FAST_MS : FRAME_SLOW_MS;
       this.frameCost = 0;     // moving average of JS time per frame (ms)
@@ -545,9 +548,8 @@ export function createRailGunner() {
 
     release() {
       this.visible = false;
-      this.cancelTempleTap();
+      this.temple.reset();
       this.cancelFrame();
-      if (this.tapTimer) { clearTimeout(this.tapTimer); this.tapTimer = null; }
       this.stopSensor();
       try { this.sfx.stopMusic(); } catch { /* ignore */ }
     },
@@ -569,37 +571,34 @@ export function createRailGunner() {
       this.newMedals = [];
     },
 
-    /** True while a single tap must wait to see whether a second one follows. */
-    wantsDoubleTap() {
-      return this.screen === 'game' && this.game.phase === 'playing' && !this.game.choosing
-        && !this.menu && !(this.tutorial && this.tutorial.state.active);
-    },
-
-    onRawTap() {
-      if (!this.visible) return;
-      const t = now();
-      if (t - this.lastRawTapAt < DUP_TAP_MS) return; // same physical tap, second key code
-      this.lastRawTapAt = t;
-      if (this.tapTimer) {
-        clearTimeout(this.tapTimer);
-        this.tapTimer = null;
-        this.onDoubleTap();
-        return;
-      }
-      if (this.wantsDoubleTap()) {
-        this.tapTimer = setTimeout(() => {
-          this.tapTimer = null;
-          if (this.wantsDoubleTap()) this.onTap(); // context may have changed (level-up opened)
-        }, DOUBLE_TAP_MS);
-        return;
-      }
-      this.onTap();
-    },
-
     /** Double tap during a run (or on the result screen): Continue / Home. */
     onDoubleTap() {
-      if (this.game.phase === 'playing' && !this.game.choosing && !this.menu) this.openMenu('pause');
-      else if (this.game.phase === 'over' && !this.menu) this.openMenu('over');
+      if (!this.visible) return;
+      const inRun = this.screen === 'game' && this.game.phase === 'playing' && !this.game.choosing
+        && !this.menu && !(this.tutorial && this.tutorial.state.active);
+      if (inRun) { this.openMenu('pause'); return; }
+      if (this.screen === 'game' && this.game.phase === 'over' && !this.menu) { this.openMenu('over'); return; }
+      this.onTap(); // elsewhere a double tap simply confirms
+    },
+
+    /**
+     * Back (Backspace; the host also sends it for a slow double tap). Returns
+     * true when the page takes it over; on the home screen the host default
+     * (leave the agent) runs. `act` is false for the second phase of one press.
+     */
+    onBack(act) {
+      if (!this.visible) return false;
+      if (this.menu) { if (act && this.menu.kind === 'pause') { this.menu.index = 0; this.selectMenu(); } return true; }
+      if (this.game.choosing) return true; // cards stay until a skill is picked
+      if (this.tutorial && this.tutorial.state.active) { if (act) this.tutorial.skip(); return true; }
+      if (this.screen === 'sens') {
+        if (act) { if (this.sensState && !this.sensState.state.done && this.sensStored && !this.pendingStart) { this.sensState = null; this.goHome(); } else { if (this.sensState) this.sensState.skip(); this.finishSensitivity(); } }
+        return true;
+      }
+      if (this.screen === 'board' || this.screen === 'medals') { if (act) this.goHome(); return true; }
+      if (this.game.phase === 'playing') { if (act) this.openMenu('pause'); return true; }
+      if (this.game.phase === 'over') { if (act) this.goHome(); return true; }
+      return false; // home: let the host close the agent
     },
 
     openMenu(kind) {
@@ -648,7 +647,6 @@ export function createRailGunner() {
       this.sfx.revive();
       // option menus (pause / result)
       if (this.menu) {
-        if (now() - this.menu.openedAt < DOUBLE_TAP_MS) return; // the tail of the double tap
         this.selectMenu();
         return;
       }
@@ -725,48 +723,21 @@ export function createRailGunner() {
       }
     },
 
-    // A temple swipe arrives as GlobalHook followed by ArrowUp/ArrowDown within
-    // a couple of milliseconds, while a temple tap is GlobalHook (+Enter).
-    // GlobalHook alone is not enough to tell them apart, so wait a short beat:
-    // an arrow cancels the tap and becomes a swipe.
-    cancelTempleTap() {
-      if (this.templeTapTimer !== null) {
-        clearTimeout(this.templeTapTimer);
-        this.templeTapTimer = null;
+    /** Every temple / hardware key goes through the gesture gate (lib/temple.js). */
+    handleKey(event, phase) {
+      const code = event && (event.code || event.key);
+      if (this.temple.handle(code, phase)) {
+        try { if (event.preventDefault) event.preventDefault(); } catch { /* ignore */ }
       }
     },
 
-    scheduleTempleTap() {
-      this.cancelTempleTap();
-      this.templeTapTimer = setTimeout(() => {
-        this.templeTapTimer = null;
-        this.onTap();
-      }, 120);
-    },
+    onKeyDown(event) { this.handleKey(event, 'down'); },
 
-    onKeyUp(event) {
-      const code = event.code || event.key;
-      if (code === 'GlobalHook') {
-        if (event.preventDefault) event.preventDefault();
-        // On the home menu a swipe starts with GlobalHook too. Give the
-        // following ArrowUp/ArrowDown a beat to arrive before treating it as
-        // a tap, otherwise swiping would activate the highlighted item.
-        const deferred = this.isHome() || this.game.choosing || !!this.menu
-          || (this.tutorial && this.tutorial.state.active);
-        if (deferred) this.scheduleTempleTap();
-        else this.onRawTap();
-      } else if (code === 'Enter') {
-        if (event.preventDefault) event.preventDefault();
-        this.cancelTempleTap();
-        this.onRawTap();
-      } else if (code === 'ArrowUp' || code === 'ArrowDown') {
-        if (event.preventDefault) event.preventDefault();
-        this.cancelTempleTap();
-        // a pending single tap in a run must not fire as a pulse on a swipe
-        if (this.tapTimer) { clearTimeout(this.tapTimer); this.tapTimer = null; }
-        this.onSwipe(code === 'ArrowUp' ? -1 : 1); // up = previous, down = next
-      }
-      // Backspace is left to the host: it exits the game cleanly.
+    onKeyUp(event) { this.handleKey(event, 'up'); },
+
+    /** Native tap on the canvas (the host may fire it for a temple tap too). */
+    onCanvasTap() {
+      this.temple.handle('Tap', 'up');
     },
 
     onHostBlur() {

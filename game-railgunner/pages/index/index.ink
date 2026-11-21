@@ -13,7 +13,7 @@ export default createRailGunner();
 
 <page>
   <view class="page">
-    <canvas id="scene" width="480" height="352" class="scene" bindtap="onTap"></canvas>
+    <canvas id="scene" width="480" height="352" class="scene" bindtap="onCanvasTap"></canvas>
     <text ink:if="{{error}}" class="error">{{error}}</text>
   </view>
 </page>

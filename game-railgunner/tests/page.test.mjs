@@ -1,5 +1,6 @@
-// Page-level input flow with the host stubbed out: temple taps, swipes,
-// pause/recalibrate, and the absence of voice / nod / shake handlers.
+// Page-level input flow with the host stubbed out. Gesture decoding (which key
+// sequences are a tap / double tap / swipe) is tested in temple.test.mjs; here
+// the page's actions are driven directly, plus end-to-end key sequences.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -38,7 +39,8 @@ async function harness() {
 }
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-const templeTap = async (page) => { page.onKeyUp({ code: 'GlobalHook', preventDefault() {} }); await wait(170); };
+// page-level actions (what the gesture gate calls)
+const templeTap = async (page) => { page.onTap(); };
 const close = (page) => { page.onUnload(); delete globalThis.AbsoluteOrientationSensor; };
 
 test('first play: tap on home -> sensitivity test -> tutorial -> the run starts', async () => {
@@ -64,7 +66,7 @@ test('first play: tap on home -> sensitivity test -> tutorial -> the run starts'
     assert.ok(page.sensStored && page.sens.yaw > 0);
     assert.ok(page.tutorial && page.tutorial.state.active, 'then the tutorial');
     assert.equal(page.game.phase, 'ready');
-    page.onKeyUp({ code: 'ArrowDown', preventDefault() {} }); // skip the tutorial
+    page.onSwipe(1); // skip the tutorial
     assert.equal(page.game.phase, 'playing', 'and the run starts by itself');
     assert.equal(page.needsTutorial, false);
   } finally { close(page); }
@@ -193,90 +195,59 @@ test('no voice, nod or shake handlers remain', async () => {
 // end the test process explicitly once every test has finished.
 test.after(() => setTimeout(() => process.exit(process.exitCode ?? 0), 50));
 
-const key = (page, code) => page.onKeyUp({ code, preventDefault() {} });
-const startRun = async (page) => {
+
+const tap = (page) => page.onTap();
+const swipe = (page, dir = 1) => page.onSwipe(dir);
+const double = (page) => page.onDoubleTap();
+const startRun = (page) => {
   page.needsTutorial = false;
-  key(page, 'GlobalHook');
-  await wait(170); // home tap is deferred to disambiguate from a swipe
+  tap(page);
   assert.equal(page.game.phase, 'playing');
-  await wait(DOUBLE + 40);
 };
-const DOUBLE = 320;
+// a key as the glasses send it: keydown then keyup
+const press = (page, code) => { page.onKeyDown({ code, preventDefault() {} }); page.onKeyUp({ code, preventDefault() {} }); };
 
 test('tapping during the sensitivity test skips it (first play) and continues', async () => {
   const { page } = await harness();
   try {
     page.sensStored = false;
     page.needsTutorial = false;
-    key(page, 'GlobalHook');
-    await wait(170);
+    tap(page);
     assert.equal(page.screen, 'sens');
-    await wait(40);
-    key(page, 'GlobalHook');
+    tap(page);
     assert.equal(page.sens.yaw, 1);
     assert.equal(page.game.phase, 'playing');
   } finally { close(page); }
 });
 
-test('a single tap in a run fires the pulse after the double-tap window, only when charged', async () => {
+test('a single tap in a run fires the pulse, only when charged', async () => {
   const { page } = await harness();
   try {
-    await startRun(page);
-    key(page, 'GlobalHook');
-    await wait(DOUBLE + 40);
+    startRun(page);
+    tap(page);
     assert.equal(page.game.pulses, 0, 'an empty gauge does nothing');
     page.game.charge = 1;
     page.game.pulseReady = true;
-    key(page, 'Enter');
-    assert.equal(page.game.pulses, 0, 'waits to rule out a double tap');
-    await wait(DOUBLE + 40);
+    tap(page);
     assert.equal(page.game.pulses, 1);
-  } finally { close(page); }
-});
-
-test('GlobalHook + Enter from one physical tap count once (not as a double tap)', async () => {
-  const { page } = await harness();
-  try {
-    await startRun(page);
-    page.game.charge = 1;
-    page.game.pulseReady = true;
-    key(page, 'GlobalHook');
-    key(page, 'Enter');
-    await wait(DOUBLE + 40);
-    assert.equal(page.game.pulses, 1);
-    assert.equal(page.menu, null);
   } finally { close(page); }
 });
 
 test('double tap in a run pauses with Continue / Home; swipe picks, tap confirms', async () => {
   const { page } = await harness();
   try {
-    await startRun(page);
-    page.game.charge = 1;
-    page.game.pulseReady = true;
-    key(page, 'GlobalHook');
-    await wait(150);
-    key(page, 'GlobalHook');
+    startRun(page);
+    double(page);
     assert.ok(page.menu && page.menu.kind === 'pause');
     assert.equal(page.paused, true);
-    assert.equal(page.game.pulses, 0, 'a double tap never fires the pulse');
     assert.deepEqual(page.menu.items.map((i) => i.label), ['继续', '返回主页']);
-    key(page, 'GlobalHook'); // tail of the double tap: ignored
-    assert.ok(page.menu);
-    await wait(DOUBLE + 40);
-    key(page, 'GlobalHook'); // Continue
-    await wait(170);
+    tap(page); // Continue
     assert.equal(page.menu, null);
     assert.equal(page.paused, false);
-    assert.equal(page.game.phase, 'playing');
-    // again, this time Home
-    await wait(DOUBLE + 40);
-    key(page, 'GlobalHook'); await wait(150); key(page, 'GlobalHook');
-    key(page, 'ArrowDown');
+    double(page);
+    swipe(page, 1);
     assert.equal(page.menu.index, 1);
-    await wait(DOUBLE + 40);
-    key(page, 'GlobalHook');
-    await wait(170);
+    tap(page); // Home
     assert.equal(page.game.phase, 'ready');
     assert.equal(page.isHome(), true);
   } finally { close(page); }
@@ -285,27 +256,25 @@ test('double tap in a run pauses with Continue / Home; swipe picks, tap confirms
 test('after a game: tap or double tap shows Play again / Home', async () => {
   const { page } = await harness();
   try {
-    await startRun(page);
+    startRun(page);
     page.game.phase = 'over';
     page.lastPhase = 'over';
-    key(page, 'ArrowDown');
+    swipe(page, 1);
     assert.equal(page.menu, null, 'swipe alone does nothing on the result screen');
-    key(page, 'GlobalHook');
+    double(page);
     assert.ok(page.menu && page.menu.kind === 'over');
     assert.deepEqual(page.menu.items.map((i) => i.label), ['再来一局', '返回主页']);
-    await wait(DOUBLE + 40);
-    key(page, 'GlobalHook');
-    await wait(170);
+    tap(page);
     assert.equal(page.game.phase, 'playing', 'play again');
   } finally { close(page); }
 });
 
-test('a swipe during a run re-centres straight ahead', async () => {
+test('a swipe during a run re-centres straight ahead and never pauses', async () => {
   const { page } = await harness();
   try {
-    await startRun(page);
+    startRun(page);
     page.latest = [0, 0, 0.3826834, 0.9238795];
-    key(page, 'ArrowUp');
+    swipe(page, -1);
     assert.deepEqual(page.base, page.latest);
     assert.equal(page.paused, false);
   } finally { close(page); }
@@ -314,7 +283,7 @@ test('a swipe during a run re-centres straight ahead', async () => {
 test('level-up cards: swipe moves the highlight, tap takes the skill and resumes', async () => {
   const { page } = await harness();
   try {
-    await startRun(page);
+    startRun(page);
     page.game.xp = page.game.xpNext - 1;
     page.game.spawnIn = 1e9;
     const o = page.game.spawn({ kind: 'drone', a: 0, d: 10, y: 0 });
@@ -324,53 +293,114 @@ test('level-up cards: swipe moves the highlight, tap takes the skill and resumes
     assert.equal(page.game.choosing, true);
     page.handleEvents(page.game.drainEvents());
     const before = page.game.choice.index;
-    key(page, 'ArrowDown');
+    swipe(page, 1);
     assert.equal(page.game.choice.index, (before + 1) % 3);
-    key(page, 'GlobalHook');
+    tap(page);
     assert.equal(page.game.choosing, true, 'a tap right as the cards open is ignored');
     await wait(480);
     const id = page.game.choice.options[page.game.choice.index];
-    key(page, 'GlobalHook');
-    await wait(170);
+    tap(page);
     assert.equal(page.game.choosing, false);
     assert.ok(id === 'supply' || page.game.skills[id] === 1);
   } finally { close(page); }
 });
 
-test('home menu: swipe moves (wrapping), tap opens; leaderboard and medals close with a tap; Back is never taken', async () => {
+test('home menu: swipe moves (wrapping), tap opens; leaderboard / medals / sensitivity close with a tap', async () => {
   const { page } = await harness();
   try {
-    let prevented = false;
-    page.onKeyUp({ code: 'Backspace', preventDefault() { prevented = true; } });
-    assert.equal(prevented, false);
     assert.deepEqual(page.menuItems().map((m) => m.id), ['start', 'board', 'account', 'medals', 'sens']);
-    key(page, 'ArrowDown');
+    swipe(page, 1);
     assert.equal(page.menuIndex, 1);
-    key(page, 'ArrowUp'); key(page, 'ArrowUp');
+    swipe(page, -1); swipe(page, -1);
     assert.equal(page.menuIndex, 4, 'wraps');
     page.menuIndex = 1;
-    key(page, 'GlobalHook');
-    await wait(170);
+    tap(page);
     assert.equal(page.screen, 'board');
-    key(page, 'ArrowDown');
+    swipe(page, 1);
     assert.equal(page.screen, 'board', 'swipe does not leave');
-    await wait(120);
-    key(page, 'GlobalHook');
+    tap(page);
     assert.equal(page.screen, 'game', 'tap returns home');
     page.menuIndex = 3;
-    key(page, 'GlobalHook');
-    await wait(170);
+    tap(page);
     assert.equal(page.screen, 'medals');
-    await wait(40);
-    key(page, 'GlobalHook');
+    tap(page);
     assert.equal(page.screen, 'game');
     page.menuIndex = 4;
-    await wait(40);
-    key(page, 'GlobalHook');
-    await wait(170);
+    tap(page);
     assert.equal(page.screen, 'sens');
-    await wait(40);
-    key(page, 'GlobalHook');
+    tap(page);
     assert.equal(page.screen, 'game', 'tap leaves the sensitivity test without changing it');
+  } finally { close(page); }
+});
+
+test('Back: taken over everywhere except the home screen (where the host closes the agent)', async () => {
+  const { page } = await harness();
+  try {
+    assert.equal(page.onBack(true), false, 'home: host default');
+    page.menuIndex = 1; tap(page);
+    assert.equal(page.onBack(true), true);
+    assert.equal(page.screen, 'game', 'leaderboard -> home');
+    page.menuIndex = 0;
+    startRun(page);
+    assert.equal(page.onBack(true), true);
+    assert.ok(page.menu && page.menu.kind === 'pause', 'in a run Back pauses');
+    assert.equal(page.onBack(true), true);
+    assert.equal(page.menu, null, 'Back again continues');
+  } finally { close(page); }
+});
+
+// ----- end to end: real key sequences from the glasses, real timers -----
+
+test('device swipe sequence on home moves the highlight once and opens nothing', async () => {
+  const { page } = await harness();
+  try {
+    press(page, 'GlobalHook');
+    await wait(130);
+    press(page, 'ArrowRight'); press(page, 'ArrowRight');
+    await wait(35);
+    press(page, 'ArrowDown');
+    await wait(400);
+    assert.equal(page.menuIndex, 1, 'moved exactly one item');
+    assert.equal(page.screen, 'game', 'did not open anything');
+    assert.equal(page.game.phase, 'ready');
+  } finally { close(page); }
+});
+
+test('device tap sequence (GlobalHook … Enter 600 ms later) opens the item exactly once', async () => {
+  const { page } = await harness();
+  try {
+    page.menuIndex = 1;
+    press(page, 'GlobalHook');
+    await wait(300);
+    assert.equal(page.screen, 'board', 'opened after the swipe guard');
+    await wait(300);
+    press(page, 'Enter');           // the host's late confirm: same tap
+    page.onCanvasTap();             // and a native bindtap: same tap
+    await wait(50);
+    assert.equal(page.screen, 'board', 'not closed again by the late Enter / bindtap');
+  } finally { close(page); }
+});
+
+test('device double tap (two GlobalHooks 155 ms apart) opens the pause menu', async () => {
+  const { page } = await harness();
+  try {
+    startRun(page);
+    press(page, 'GlobalHook');
+    await wait(150);
+    press(page, 'GlobalHook');
+    await wait(400);
+    assert.ok(page.menu && page.menu.kind === 'pause');
+    assert.equal(page.game.pulses, 0);
+  } finally { close(page); }
+});
+
+test('keys are taken over (preventDefault) except Back on the home screen', async () => {
+  const { page } = await harness();
+  try {
+    const prevented = (code) => { let p = false; page.onKeyUp({ code, preventDefault() { p = true; } }); return p; };
+    assert.equal(prevented('Backspace'), false, 'home: Back exits via the host');
+    assert.equal(prevented('ArrowDown'), true);
+    assert.equal(prevented('ArrowLeft'), true);
+    assert.equal(prevented('Enter'), true);
   } finally { close(page); }
 });
