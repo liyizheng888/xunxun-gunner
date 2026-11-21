@@ -5,6 +5,7 @@ import wx from 'wx';
 import { createGame } from './game-core.js';
 import { draw } from './render.js';
 import { createTempleInput } from './temple.js';
+import { FOLLOW_AFTER, FOLLOW_PITCH, FOLLOW_YAW, HOME_LAYOUT, HOME_TARGET, anyPanelOnScreen, crosshairInQuad, layoutPanels, panelQuad, pickPanel } from './gaze.js';
 import { isValidQuaternion, relativePose } from './pose.js';
 import { createAuth } from './auth.js';
 import { createLeaderboard } from './leaderboard.js';
@@ -71,6 +72,12 @@ export function createRailGunner() {
       this.look = { yaw: 0, pitch: 0, roll: 0 };
       this.timer = null;      // pending frame: { raf } or { timeout }
       this.menuIndex = 0;
+      this.homeAnchor = { yaw: 0, pitch: 0 }; // where the home menu hangs in space
+      this.homeHover = -1;                    // menu slot under the crosshair
+      this.homeTargetHover = false;           // crosshair on the showcase monster
+      this.showcase = { index: 0, since: 0, shotAt: -1 }; // home firing range
+      this.lookAwayFor = 0;                   // seconds spent looking away from the home menu
+      this.following = false;                 // home menu gliding back in front
       this.menu = null;          // pause / result options: { kind, items, index, openedAt }
       // temple gestures: tap / double tap / swipe / back, from the key event sequences
       this.temple = createTempleInput({
@@ -326,12 +333,74 @@ export function createRailGunner() {
       const p = this.auth.state.profile;
       const me = this.board.me;
       return [
-        { id: 'start', label: '开始游戏', sub: (!this.sensStored || this.needsTutorial) ? '首次先测灵敏度' : '' },
+        { id: 'start', label: '开始游戏', sub: (!this.sensStored || this.needsTutorial) ? '先测灵敏度' : '' },
         { id: 'board', label: '排行榜', sub: me && me.rank ? `第 ${me.rank} 名` : '' },
-        { id: 'account', label: p ? '账号' : '登录 Rokid 账号', sub: this.loggingIn ? '登录中…' : (p ? String(p.userName || '玩家').slice(0, 6) : '') },
+        { id: 'account', label: p ? '账号' : '登录', sub: this.loggingIn ? '登录中…' : (p ? String(p.userName || '玩家').slice(0, 6) : 'Rokid') },
         { id: 'medals', label: '勋章', sub: `${this.medals.length} / ${MEDALS.length}` },
         { id: 'sens', label: '灵敏度', sub: `${Number(this.sens.yaw).toFixed(2)}×` },
       ];
+    },
+
+    /** Screen rectangles of the home tiles (same layout the renderer draws). */
+    homeRects() {
+      return layoutPanels(this.menuItems().map((m) => HOME_LAYOUT[m.id]), this.homeAnchor, this.game.view, this.game.basis);
+    },
+
+    homeTargetQuad() {
+      return panelQuad(this.homeAnchor, HOME_TARGET, this.game.view, this.game.basis);
+    },
+
+    /** Home firing range: aim at the showcase monster and tap to shoot it. */
+    shootShowcase() {
+      if (this.showcase.shotAt >= 0) return;
+      this.showcase.shotAt = this.game.t;
+      this.sfx.play('kill', 8);
+    },
+
+    /** Next monster after a shot (0.35 s shatter) or every 6 s on its own. */
+    updateShowcase() {
+      const sc = this.showcase;
+      const t = this.game.t;
+      if (sc.shotAt >= 0 && t - sc.shotAt > 0.35) { sc.index += 1; sc.since = t; sc.shotAt = -1; }
+      else if (sc.shotAt < 0 && t - sc.since > 10) { sc.index += 1; sc.since = t; } // slow, calm rotation
+    },
+
+    /**
+     * Lazy follow: when the player looks well away from the home menu for a
+     * moment, it glides back in front of them instead of making them search.
+     */
+    followHome(dt) {
+      const a = this.homeAnchor;
+      let dy = this.game.yaw - a.yaw;
+      dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+      const dp = this.game.pitch - a.pitch;
+      const away = Math.abs(dy) > FOLLOW_YAW || Math.abs(dp) > FOLLOW_PITCH;
+      this.lookAwayFor = away ? this.lookAwayFor + dt : (this.following ? this.lookAwayFor : 0);
+      if (this.lookAwayFor > FOLLOW_AFTER) this.following = true;
+      if (this.following) {
+        const k = Math.min(1, dt * 4); // ease in over ~0.5 s
+        a.yaw += dy * k;
+        const targetPitch = Math.max(-0.2, Math.min(0.2, this.game.pitch));
+        a.pitch += (targetPitch - a.pitch) * k;
+        if (Math.abs(dy) < 0.02 && Math.abs(targetPitch - a.pitch) < 0.02) { this.following = false; this.lookAwayFor = 0; }
+      }
+    },
+
+    /** The tile under the crosshair becomes the highlighted one. */
+    updateHomeHover() {
+      const hit = pickPanel(this.homeRects(), this.game.view);
+      this.homeTargetHover = hit < 0 && crosshairInQuad(this.homeTargetQuad(), this.game.view);
+      // only a move onto a different tile takes over, so a swipe's choice sticks
+      if (hit >= 0 && hit !== this.homeHover && hit !== this.menuIndex) {
+        this.menuIndex = hit;
+        this.sfx.play('hover');
+      }
+      this.homeHover = hit;
+    },
+
+    /** Hang the home menu straight ahead of where the player is looking now. */
+    recenterHome() {
+      this.homeAnchor = { yaw: this.game.yaw, pitch: Math.max(-0.2, Math.min(0.2, this.game.pitch)) };
     },
 
     isHome() {
@@ -362,6 +431,9 @@ export function createRailGunner() {
 
     goHome() {
       if (this.game.phase === 'over') this.game.reset();
+      this.recenterHome();
+      this.homeHover = -1;
+      this.menuIndex = 0; // a plain tap starts a game: no head movement needed
       this.screen = 'game';
       this.status = '';
       this.paint();
@@ -485,7 +557,9 @@ export function createRailGunner() {
             this.status = '姿态丢失 · 请保持不动';
           }
         } else {
-          this.game.update(dt, {}); // home / result screens keep animating
+          // home / result: the world keeps animating and the head still aims
+          this.game.update(dt, look ? { look } : {});
+          if (this.isHome()) { this.followHome(dt); this.updateHomeHover(); this.updateShowcase(); }
         }
       }
       this.devFrames += 1;
@@ -530,7 +604,7 @@ export function createRailGunner() {
         sprites: this.sprites,
         lowFx: true,
         quality: this.quality,
-        menu: this.isHome() ? { items: this.menuItems(), index: this.menuIndex } : null,
+        menu: this.isHome() ? { items: this.menuItems(), index: this.menuIndex, hover: this.homeHover, anchor: this.homeAnchor, targetHover: this.homeTargetHover, showcase: this.showcase } : null,
         optionMenu: this.menu,
         toast: this.toast && now() < this.toast.until ? this.toast.text : '',
         account: {
@@ -674,7 +748,11 @@ export function createRailGunner() {
         return;
       }
       if (this.screen === 'medals' || this.screen === 'board') { this.goHome(); return; }
-      if (this.isHome()) { this.activateMenu(); return; }
+      if (this.isHome()) {
+        if (this.homeTargetHover) { this.shootShowcase(); return; } // practice shot
+        this.activateMenu();
+        return;
+      }
       if (this.paused && this.game.phase === 'playing') { this.openMenu('pause'); return; }
       if (!this.base) { this.status = '等待姿态数据'; return; }
       if (this.game.phase === 'over') {
@@ -713,7 +791,13 @@ export function createRailGunner() {
         return;
       }
       if (this.game.phase === 'over') return; // tap or double tap opens the options
-      // home: move the highlight
+      // home: move the highlight, or call the menu back when it's out of view
+      if (this.isHome() && !anyPanelOnScreen(this.homeRects())) {
+        this.recenterHome();
+        this.sfx.play('calibrate');
+        this.paint();
+        return;
+      }
       if (this.isHome()) {
         const n = this.menuItems().length;
         this.menuIndex = (this.menuIndex + (dir < 0 ? -1 : 1) + n) % n;
@@ -805,6 +889,7 @@ export function createRailGunner() {
           case 'level': this.sfx.play('level', e.widened); break;
           case 'levelup': this.choiceOpenedAt = now(); this.sfx.play('levelup'); break;
           case 'skill': this.sfx.play('skill'); break;
+          case 'hover': this.sfx.play('hover'); break;
           case 'over':
             this.sfx.stopMusic();
             this.sfx.play('over');

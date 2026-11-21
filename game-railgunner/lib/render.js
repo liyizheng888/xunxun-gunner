@@ -15,6 +15,7 @@ import { drawPixelText, pixelTextWidth } from './pixel-font.js';
 import { GAME_NAME, GAME_TAGLINE, RENDER_STYLE, ENEMY_SPRITES } from './config.js';
 import { buildMesh, rotateX, rotateY, VISUAL_SCALE } from './mesh3d.js';
 import { MAX_XP_LEVEL, describeOption } from './skills.js';
+import { HOME_LAYOUT, HOME_TARGET, SIDEBAR_YAW, anyOnScreen, anyPanelOnScreen, gazePoint, layoutPanels, panelQuad } from './gaze.js';
 import { ARC_MAX, DEFENSE_R, MAX_HEARTS, PULSE_R } from './game-core.js';
 
 export const GREEN = '#40ff5e';
@@ -1058,54 +1059,105 @@ function skillIcon(ctx, id, x, y, color) {
   ctx.stroke();
 }
 
-/** Level-up: the run is frozen; three skill cards, swipe to pick, tap to take. */
+/** When a menu in space is out of view: an edge arrow pointing back to it. */
+function drawMenuArrow(ctx, game, view, anchor, label) {
+  const p = project(gazePoint(anchor, 0, 0), view, game.basis, 0, 0);
+  let dx, dy;
+  if (p) { dx = p.x - view.cx; dy = p.y - view.cy; } else { dx = -Math.sin(game.yaw - anchor.yaw) * 100; dy = 0; }
+  const len = Math.hypot(dx, dy) || 1;
+  const ux = dx / len, uy = dy / len;
+  const r = 120;
+  const x = view.cx + ux * r, y = view.cy + uy * r * 0.7;
+  const pulse = 0.6 + 0.4 * Math.sin(game.t * 6);
+  const base = ctx.globalAlpha;
+  ctx.globalAlpha = base * pulse; ctx.strokeStyle = WHITE; ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(x - ux * 10 - uy * 9, y - uy * 10 + ux * 9);
+  ctx.lineTo(x + ux * 6, y + uy * 6);
+  ctx.lineTo(x - ux * 10 + uy * 9, y - uy * 10 - ux * 9);
+  ctx.stroke();
+  ctx.globalAlpha = base;
+  drawTextCentered(ctx, label, view.cx, view.cy + 54, 13, WHITE, 0.85);
+}
+
+/** Menu crosshair: full cross when free, a small dot + ring when it is on an option (keeps labels readable). */
+function drawMenuReticle(ctx, game, view, onOption) {
+  if (!onOption) { drawReticle(ctx, game, view, false); return; }
+  const base = ctx.globalAlpha;
+  ctx.globalAlpha = base * 0.95;
+  ctx.fillStyle = WHITE; ctx.fillRect(view.cx - 1, view.cy - 1, 2, 2);
+  circle(ctx, view.cx, view.cy, 4, null, WHITE, 1);
+  ctx.globalAlpha = base;
+}
+
+/** Card / tile frame: hovered = bright brackets + glow, highlighted = bright border. */
+function gazeFrame(ctx, game, r, hovered, highlighted) {
+  const base = ctx.globalAlpha;
+  ctx.fillStyle = '#000000'; ctx.fillRect(r.x, r.y, r.w, r.h); // cut the world behind it
+  ctx.globalAlpha = base * (hovered ? 0.16 : highlighted ? 0.1 : 0.05); ctx.fillStyle = GREEN; ctx.fillRect(r.x, r.y, r.w, r.h);
+  ctx.globalAlpha = base * (hovered || highlighted ? 1 : 0.4);
+  ctx.strokeStyle = hovered ? WHITE : GREEN; ctx.lineWidth = hovered ? 1.8 : highlighted ? 1.4 : 1;
+  rectStroke(ctx, r.x, r.y, r.w, r.h);
+  if (hovered) {
+    const c = 9, o = 4;
+    const x0 = r.x - o, y0 = r.y - o, x1 = r.x + r.w + o, y1 = r.y + r.h + o;
+    ctx.beginPath();
+    ctx.moveTo(x0 + c, y0); ctx.lineTo(x0, y0); ctx.lineTo(x0, y0 + c);
+    ctx.moveTo(x1 - c, y0); ctx.lineTo(x1, y0); ctx.lineTo(x1, y0 + c);
+    ctx.moveTo(x0 + c, y1); ctx.lineTo(x0, y1); ctx.lineTo(x0, y1 - c);
+    ctx.moveTo(x1 - c, y1); ctx.lineTo(x1, y1); ctx.lineTo(x1, y1 - c);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = base;
+}
+
+/** Level-up: the run is frozen; three skill cards placed in space. Aim at one, tap to take it. */
 function drawLevelUp(ctx, game, view) {
   const { width, height } = view;
   const choice = game.choice;
   if (!choice) return;
   const base = ctx.globalAlpha;
-  ctx.globalAlpha = base * 0.66; ctx.fillStyle = '#000000'; ctx.fillRect(0, 0, width, height);
+  ctx.globalAlpha = base * 0.6; ctx.fillStyle = '#000000'; ctx.fillRect(0, 0, width, height);
   ctx.globalAlpha = base;
   const lv = game.xpLevel - game.pendingChoices + 1;
   const pulse = 0.8 + 0.2 * Math.sin(game.t * 5);
-  drawTextCentered(ctx, `升级！Lv ${lv}`, width / 2 - 1, 52, 26, GREEN, 0.25);
-  drawTextCentered(ctx, `升级！Lv ${lv}`, width / 2 + 1, 52, 26, GREEN, 0.25);
-  drawTextCentered(ctx, `升级！Lv ${lv}`, width / 2, 52, 26, WHITE, pulse);
-  drawTextCentered(ctx, game.pendingChoices > 1 ? `选择一项技能 · 还有 ${game.pendingChoices - 1} 次升级` : '选择一项技能', width / 2, 80, 12, GREEN, 0.7);
+  drawTextCentered(ctx, `升级！Lv ${lv}`, width / 2, 30, 22, WHITE, pulse);
+  drawTextCentered(ctx, game.pendingChoices > 1 ? `还有 ${game.pendingChoices - 1} 次升级` : '', width / 2, 52, 11, GREEN, 0.6);
 
-  const cw = 134, ch = 170, gap = 10;
-  const x0 = (width - (cw * 3 + gap * 2)) / 2;
+  const rects = game.cardRects ? game.cardRects() : [];
   choice.options.forEach((id, i) => {
+    const r = rects[i];
+    if (!r || !r.onScreen) return;
     const card = describeOption(id, game.skills);
-    const on = i === choice.index;
-    const x = x0 + i * (cw + gap);
-    const y = 98 - (on ? 4 : 0);
-    // frame
-    ctx.globalAlpha = base * (on ? 0.12 : 0.05); ctx.fillStyle = GREEN; ctx.fillRect(x, y, cw, ch);
-    ctx.globalAlpha = base * (on ? 1 : 0.4); ctx.strokeStyle = on ? WHITE : GREEN; ctx.lineWidth = on ? 1.6 : 1; rectStroke(ctx, x, y, cw, ch);
-    ctx.globalAlpha = base * (on ? 1 : 0.6);
-    skillIcon(ctx, card.icon, x + cw / 2, y + 36, on ? WHITE : GREEN);
+    const on = i === choice.index;   // what a tap will take
+    const hovered = on;              // lock-on brackets mark it
+    gazeFrame(ctx, game, r, hovered, on);
+    const cx = r.x + r.w / 2;
+    const ink = hovered ? WHITE : GREEN;
+    ctx.globalAlpha = base * (on ? 1 : 0.65);
+    skillIcon(ctx, card.icon, cx, r.y + 32, ink);
     ctx.globalAlpha = base;
-    drawTextCentered(ctx, card.name, x + cw / 2, y + 74, on ? 16 : 15, on ? WHITE : GREEN, on ? 1 : 0.75);
-    // rank pips: owned filled, the one you'd get outlined bright
+    drawTextCentered(ctx, card.name, cx, r.y + 66, on ? 16 : 15, ink, on ? 1 : 0.75);
     if (Number.isFinite(card.max)) {
       const pw = 10;
-      const px0 = x + cw / 2 - ((card.max - 1) * pw) / 2;
+      const px0 = cx - ((card.max - 1) * pw) / 2;
       for (let k = 0; k < card.max; k += 1) {
         const owned = k < card.rank;
         const next = k === card.rank;
         ctx.globalAlpha = base * (owned ? 0.9 : next ? (on ? pulse : 0.7) : 0.25);
-        circle(ctx, px0 + k * pw, y + 98, 3, owned ? GREEN : null, next ? WHITE : GREEN, 1);
+        circle(ctx, px0 + k * pw, r.y + 88, 3, owned ? GREEN : null, next ? WHITE : GREEN, 1);
       }
       ctx.globalAlpha = base;
     } else {
-      drawTextCentered(ctx, '随时可选', x + cw / 2, y + 98, 10, GREEN, 0.5);
+      drawTextCentered(ctx, '随时可选', cx, r.y + 88, 10, GREEN, 0.5);
     }
-    // description, split into two lines at "·"
     const parts = card.text.split(' · ');
-    parts.slice(0, 2).forEach((t, k) => drawTextCentered(ctx, t, x + cw / 2, y + 124 + k * 18, 11, GREEN, on ? 0.95 : 0.6));
+    parts.slice(0, 2).forEach((t, k) => drawTextCentered(ctx, t, cx, r.y + 112 + k * 17, 11, GREEN, on ? 0.95 : 0.6));
+    if (hovered) drawTextCentered(ctx, '轻拍选择', cx, r.y + r.h - 12, 11, WHITE, pulse);
   });
-  drawTextCentered(ctx, '前后滑动选择 · 轻拍确认', width / 2, height - 54, 12, GREEN, 0.6);
+  if (!anyOnScreen(rects)) drawMenuArrow(ctx, game, view, choice.anchor, '技能卡在这边');
+  drawMenuReticle(ctx, game, view, choice.hover >= 0);
+  drawTextCentered(ctx, '用准星对准技能卡 · 轻拍选择', width / 2, height - 22, 12, GREEN, 0.65);
 }
 
 function drawTutorial(ctx, tutorial, view) {
@@ -1324,148 +1376,180 @@ const HOME_INFO = {
 };
 const HOME_SLOT = 4; // seconds per monster
 
+// Home: a gunfight "loadout" screen in space. A tilted sidebar of weapon-slot
+// menu items on the left, the showcase monster in a sniper scope on the right
+// (aim + tap = practice shot), a calm floor grid behind. Comfort rules: no
+// skyline or rings behind the menu (less glare on the additive display), the
+// scope only moves while aimed at, and no text below 10 px.
+const lerpPt = (a, b, k) => ({ x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k });
+
+function slotPath(ctx, q) {
+  // weapon-slot shape: the quad with its top-left corner cut off
+  const [tl, tr, br, bl] = q.pts;
+  const c1 = lerpPt(tl, tr, 0.07), c2 = lerpPt(tl, bl, 0.42);
+  ctx.beginPath();
+  ctx.moveTo(c1.x, c1.y); ctx.lineTo(tr.x, tr.y); ctx.lineTo(br.x, br.y); ctx.lineTo(bl.x, bl.y); ctx.lineTo(c2.x, c2.y);
+  ctx.closePath();
+}
+
 function drawHome(ctx, game, view, opts) {
   const { width, height } = view;
   const T = game.t;
-  const drift = Math.sin(T * 0.13) * 0.05;
-  const basis = cameraBasis(drift, -0.03);
-  const roll = 0;
-  const fake = { ...game, yaw: drift, pitch: -0.03, roll: 0 };
-
-  // ---- background: sky, skyline, banded sun, scrolling floor
-  drawSky(ctx, fake, view, basis);
-  drawCity(ctx, fake, view, basis);
-  const sunX = 364, sunY = 118, sunR = 52;
+  const basis = game.basis; // the real head: everything here stays put in space
+  const menu = opts.menu || { items: [{ id: 'start', label: '开始游戏', sub: '' }], index: 0, hover: -1, anchor: { yaw: 0, pitch: 0 } };
+  const anchor = menu.anchor || { yaw: 0, pitch: 0 };
   const base = ctx.globalAlpha;
-  ctx.fillStyle = GREEN;
-  for (let i = 0; i < 10; i += 1) {
-    const y = sunY - sunR + i * 6;
-    if (y > sunY + 2) break;
-    const h = Math.sqrt(Math.max(0, sunR * sunR - (y - sunY) * (y - sunY)));
-    const gap = i > 4 ? (i - 4) * 0.7 : 0;
-    ctx.globalAlpha = base * (0.15 + 0.01 * i);
-    ctx.fillRect(sunX - h, y, h * 2, Math.max(1, 3 - gap * 0.5));
-  }
-  ctx.globalAlpha = base * 0.5;
+  const pulse = 0.7 + 0.3 * Math.sin(T * 5);
+
+  // ---- backdrop: sky + a faint floor grid only (calm, low glare)
+  drawSky(ctx, game, view, basis);
+  const ca = Math.cos(anchor.yaw), sa = Math.sin(anchor.yaw);
+  const W = (u, z) => [u * ca + z * sa, GROUND_Y, -u * sa + z * ca];
   ctx.strokeStyle = GREEN; ctx.lineWidth = 1;
+  ctx.globalAlpha = base * 0.2;
   ctx.beginPath();
   for (let x = -36; x <= 36; x += 4) {
-    const a = project([x, GROUND_Y, 1.2], view, basis, 0, roll);
-    const b = project([x, GROUND_Y, 70], view, basis, 0, roll);
+    const a = project(W(x, 1.2), view, basis, 0, 0), b = project(W(x, 70), view, basis, 0, 0);
     if (a && b) { ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); }
   }
   ctx.stroke();
-  const scroll = (T * 3) % 3;
-  for (let k = 0; k < 22; k += 1) {
-    const z = 1.5 + k * 3 - scroll;
-    if (z < 1.2) continue;
-    const a = project([-40, GROUND_Y, z], view, basis, 0, roll);
-    const b = project([40, GROUND_Y, z], view, basis, 0, roll);
+  for (let k = 1; k < 16; k += 1) {
+    const z = k * 4;
+    const a = project(W(-40, z), view, basis, 0, 0), b = project(W(40, z), view, basis, 0, 0);
     if (!a || !b) continue;
-    ctx.globalAlpha = base * clamp(0.7 - z / 70, 0.08, 0.6);
+    ctx.globalAlpha = base * clamp(0.34 - z / 120, 0.04, 0.25);
     line(ctx, a.x, a.y, b.x, b.y);
   }
   ctx.globalAlpha = base;
 
-  // ---- monster showcase (upper right)
-  const slot = Math.floor(T / HOME_SLOT);
-  const kind = HOME_KINDS[slot % HOME_KINDS.length];
-  const local = T - slot * HOME_SLOT;
-  const sa = Math.atan((sunX - view.cx) / view.focal) + drift;
-  const d = kind === 'armor' ? 9.6 : kind === 'drone' ? 6.8 : 8.6;
-  const yByKind = { drone: 0.62, barrel: 0.45, blocker: 0.5, armor: 0.58 };
-  const R0 = { drone: 0.42, barrel: 0.5, blocker: 0.62, armor: 0.5 };
-  const hp = kind === 'armor' ? 3 : kind === 'blocker' ? 2 : 1;
-  const show = {
-    kind, r: R0[kind], hp, maxHp: hp,
-    x: d * Math.sin(sa), z: d * Math.cos(sa), y: yByKind[kind], d: 9, a: sa + Math.sin(T * 0.9) * 0.55, phase: slot * 1.7,
-    alive: local < HOME_SLOT - 0.3, bornAt: game.t - local, deadAt: game.t - (local - (HOME_SLOT - 0.3)), flash: 0,
-  };
-  drawWireObject(ctx, { ...game, t: T }, view, basis, show, 0);
-  const [name] = HOME_INFO[kind];
-  drawTextCentered(ctx, name, sunX, 176, 11, GREEN, local < 0.3 ? local / 0.3 : 0.8);
-
-  // ---- left panel: title + menu (black = "off" on the glasses, so the floor never runs through text)
-  ctx.fillStyle = '#000000';
-  ctx.fillRect(0, 0, 232, height);
-  for (let i = 0; i < 5; i += 1) { ctx.globalAlpha = base * (1 - i / 5); ctx.fillRect(232 + i * 5, 0, 5, height); }
-  ctx.globalAlpha = base;
-  const L = 24;
-  drawText(ctx, 'ROKID  ·  3DoF', L, 24, 10, GREEN, 0.45);
-  drawText(ctx, GAME_NAME, L - 1, 56, 32, GREEN, 0.22);
-  drawText(ctx, GAME_NAME, L + 1, 56, 32, GREEN, 0.22);
-  drawText(ctx, GAME_NAME, L, 56, 32, GREEN, 1);
-  drawText(ctx, GAME_TAGLINE, L + 2, 84, 12, GREEN, 0.7);
-  ctx.globalAlpha = base * 0.5; ctx.strokeStyle = GREEN; ctx.lineWidth = 1; line(ctx, L, 98, L + 186, 98); ctx.globalAlpha = base;
-
-  const menu = opts.menu || { items: [{ id: 'start', label: '开始游戏', sub: '' }], index: 0 };
-  const rowH = 32, top = 112, bw = 192;
-  const pulse = 0.7 + 0.3 * Math.sin(T * 3.4);
-  menu.items.forEach((item, i) => {
-    const y = top + i * rowH;
-    const on = i === menu.index;
-    if (on) {
-      ctx.globalAlpha = base * 0.12 * (0.8 + 0.2 * pulse); ctx.fillStyle = GREEN; ctx.fillRect(L - 6, y, bw, rowH - 6);
-      ctx.globalAlpha = base * 0.95; ctx.strokeStyle = GREEN; ctx.lineWidth = 1.5;
-      const c = 6, x0 = L - 6, x1 = L - 6 + bw, y0 = y, y1 = y + rowH - 6;
-      ctx.beginPath();
-      ctx.moveTo(x0 + c, y0); ctx.lineTo(x0, y0); ctx.lineTo(x0, y0 + c);
-      ctx.moveTo(x1 - c, y0); ctx.lineTo(x1, y0); ctx.lineTo(x1, y0 + c);
-      ctx.moveTo(x0 + c, y1); ctx.lineTo(x0, y1); ctx.lineTo(x0, y1 - c);
-      ctx.moveTo(x1 - c, y1); ctx.lineTo(x1, y1); ctx.lineTo(x1, y1 - c);
-      ctx.stroke();
-      // pointer chevron
-      ctx.strokeStyle = WHITE; ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.moveTo(L, y + 7); ctx.lineTo(L + 5, y + 13); ctx.lineTo(L, y + 19); ctx.stroke();
-      ctx.globalAlpha = base;
+  // ---- right: the showcase monster in a sniper scope
+  const sc = menu.showcase || { index: Math.floor(T / 10), since: Math.floor(T / 10) * 10, shotAt: -1 };
+  const kind = HOME_KINDS[sc.index % HOME_KINDS.length];
+  const tq = panelQuad(anchor, HOME_TARGET, view, basis);
+  if (tq && tq.onScreen) {
+    const R0 = { drone: 0.42, barrel: 0.5, blocker: 0.62, armor: 0.5 };
+    const hp = kind === 'armor' ? 3 : kind === 'blocker' ? 2 : 1;
+    const d = kind === 'armor' ? 10.5 : kind === 'drone' ? 7.5 : 9.5;
+    const yOff = { drone: 0.1, barrel: -0.1, blocker: 0, armor: 0 }[kind];
+    const pos = gazePoint(anchor, HOME_TARGET.dYaw, HOME_TARGET.dPitch, d);
+    const shot = sc.shotAt >= 0;
+    const show = {
+      kind, r: R0[kind], hp, maxHp: hp,
+      x: pos[0], y: pos[1] + yOff, z: pos[2], d: 9,
+      a: anchor.yaw + HOME_TARGET.dYaw + Math.sin(T * 0.9) * 0.5, phase: sc.index * 1.7,
+      alive: !shot, bornAt: sc.since, deadAt: shot ? sc.shotAt : T, flash: shot && T - sc.shotAt < 0.08 ? 1 : 0,
+    };
+    drawWireObject(ctx, game, view, basis, show, 0);
+    // scope: dashed ring (turns only while aimed at) + corner brackets + ticks
+    const cx = tq.cx, cy = tq.cy, R = 60;
+    const hot = !!menu.targetHover;
+    ctx.strokeStyle = hot ? WHITE : GREEN; ctx.lineWidth = hot ? 1.6 : 1.1;
+    ctx.globalAlpha = base * (hot ? 0.95 : 0.45);
+    const spin = hot ? T * 1.2 : 0;
+    ctx.beginPath();
+    for (let k = 0; k < 12; k += 1) {
+      const a0 = spin + (k / 12) * Math.PI * 2;
+      ctx.moveTo(cx + Math.cos(a0) * R, cy + Math.sin(a0) * R);
+      ctx.arc(cx, cy, R, a0, a0 + 0.32);
     }
-    drawText(ctx, item.label, L + 14, y + 13, on ? 15 : 14, on ? WHITE : GREEN, on ? 1 : 0.62);
-    if (item.sub) drawTextRight(ctx, item.sub, L - 6 + bw - 8, y + 13, 10, GREEN, on ? 0.85 : 0.45);
-  });
-  const note = opts.account && opts.account.message ? opts.account.message : (opts.firstRun ? '首次游玩：先做 20 秒灵敏度测试' : '');
-  if (note) drawText(ctx, String(note).slice(0, 22), L - 2, top + menu.items.length * rowH + 4, 10, GREEN, 0.6);
-
-  // ---- top right: account badge + best score
-  const acc = opts.account || {};
-  const ax = 258, ay = 22;
-  ctx.fillStyle = '#000000'; ctx.fillRect(ax - 6, 6, width - ax, 34);
-  circle(ctx, ax + 8, ay, 9, null, acc.signedIn ? GREEN : GREEN_DIM, 1.4);
-  if (acc.signedIn) drawTextCentered(ctx, String(acc.name || '玩').slice(0, 1), ax + 8, ay, 10, WHITE, 0.95);
-  else { ctx.globalAlpha = base * 0.6; circle(ctx, ax + 8, ay - 2, 3, null, GREEN, 1); ctx.beginPath(); ctx.arc(ax + 8, ay + 7, 5, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke(); ctx.globalAlpha = base; }
-  drawText(ctx, acc.loading ? '登录中…' : acc.signedIn ? String(acc.name).slice(0, 8) : '未登录', ax + 22, ay - 5, 11, GREEN, acc.signedIn ? 0.95 : 0.6);
-  drawText(ctx, acc.signedIn ? (acc.provider === 'rokid' ? 'Rokid 账号' : '本地账号') : '登录后上传成绩', ax + 22, ay + 9, 9, GREEN, 0.45);
-  if (game.best > 0) {
-    const txt = String(game.best);
-    drawPixelText(ctx, txt, width - 16 - pixelTextWidth(txt, 2), ay - 7, 2, GREEN);
-    drawTextRight(ctx, '最高', width - 20 - pixelTextWidth(txt, 2), ay, 9, GREEN, 0.5);
+    ctx.stroke();
+    ctx.beginPath();
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { ctx.moveTo(cx + dx * (R - 8), cy + dy * (R - 8)); ctx.lineTo(cx + dx * (R + 8), cy + dy * (R + 8)); }
+    const b = hot ? 66 : 70, l = 12;
+    for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+      ctx.moveTo(cx + sx * b, cy + sy * (b - l)); ctx.lineTo(cx + sx * b, cy + sy * b); ctx.lineTo(cx + sx * (b - l), cy + sy * b);
+    }
+    ctx.stroke();
+    ctx.globalAlpha = base;
+    const [name, trait] = HOME_INFO[kind];
+    const threat = { drone: 1, barrel: 2, blocker: 2, armor: 3 }[kind];
+    drawText(ctx, 'TARGET', cx - b, cy - b - 12, 10, GREEN, 0.6);
+    drawText(ctx, name, cx - b + 50, cy - b - 12, 14, hot ? WHITE : GREEN, 0.95);
+    for (let k = 0; k < 3; k += 1) {
+      ctx.globalAlpha = base * (k < threat ? 0.9 : 0.25); ctx.fillStyle = GREEN;
+      ctx.fillRect(cx + b - 30 + k * 10, cy - b - 17, 7, 10);
+    }
+    ctx.globalAlpha = base;
+    drawText(ctx, `DIST ${d.toFixed(1)}m`, cx - b, cy + b + 12, 10, GREEN, 0.55);
+    drawTextRight(ctx, hot ? '轻拍射击' : trait.split(' · ')[0], cx + b, cy + b + 12, hot ? 12 : 10, hot ? WHITE : GREEN, hot ? pulse : 0.55);
+    if (shot && T - sc.shotAt < 0.25) { ctx.globalAlpha = base * (1 - (T - sc.shotAt) / 0.25); circle(ctx, cx, cy, 10 + (T - sc.shotAt) * 120, null, WHITE, 2); ctx.globalAlpha = base; }
+  }
+  // TOP SHOOTERS under the scope
+  const lbp = project(gazePoint(anchor, HOME_TARGET.dYaw, -19.5 * DEG), view, basis, 0, 0);
+  if (lbp) {
+    const bp = opts.boardPreview || {};
+    const bw = 176, bh = 66, x0 = lbp.x - bw / 2, y0 = lbp.y - bh / 2;
+    ctx.fillStyle = '#000000'; ctx.fillRect(x0, y0, bw, bh);
+    ctx.globalAlpha = base * 0.35; ctx.strokeStyle = GREEN; ctx.lineWidth = 1; rectStroke(ctx, x0, y0, bw, bh); ctx.globalAlpha = base;
+    drawText(ctx, bp.online ? 'TOP SHOOTERS' : 'TOP SHOOTERS · 本机', x0 + 8, y0 + 10, 10, GREEN, 0.6);
+    const rows = (bp.entries || []).slice(0, 3);
+    if (!rows.length) drawText(ctx, '还没有成绩 · 出击上榜', x0 + 8, y0 + 36, 11, GREEN, 0.6);
+    rows.forEach((r, i) => {
+      const y = y0 + 26 + i * 14;
+      drawText(ctx, `${r.rank ?? i + 1}`, x0 + 8, y, 11, i === 0 ? WHITE : GREEN, 0.9);
+      drawText(ctx, String(r.name || '玩家').slice(0, 6), x0 + 24, y, 11, GREEN, 0.8);
+      drawTextRight(ctx, String(r.score ?? 0), x0 + bw - 8, y, 11, GREEN, 0.9);
+    });
   }
 
-  // ---- bottom right: leaderboard card (top 3 + my rank)
-  const bx = 252, by = 188, cw = width - bx - 12, ch = 124;
-  ctx.fillStyle = '#000000'; ctx.fillRect(bx, by, cw, ch);
-  ctx.globalAlpha = base * 0.45; ctx.strokeStyle = GREEN; ctx.lineWidth = 1; rectStroke(ctx, bx, by, cw, ch); ctx.globalAlpha = base;
-  const bp = opts.boardPreview || {};
-  drawText(ctx, '排行榜', bx + 10, by + 14, 12, GREEN, 0.95);
-  drawTextRight(ctx, bp.online ? '在线' : '本机', bx + cw - 10, by + 14, 9, GREEN, 0.5);
-  ctx.globalAlpha = base * 0.3; line(ctx, bx + 8, by + 26, bx + cw - 8, by + 26); ctx.globalAlpha = base;
-  const rows = (bp.entries || []).slice(0, 3);
-  if (bp.loading && !rows.length) drawTextCentered(ctx, '加载中…', bx + cw / 2, by + 60, 11, GREEN, 0.6);
-  else if (!rows.length) drawTextCentered(ctx, '还没有成绩 · 打一局上榜', bx + cw / 2, by + 60, 11, GREEN, 0.6);
-  rows.forEach((r, i) => {
-    const y = by + 42 + i * 20;
-    const self = !!r.self && bp.online;
-    drawText(ctx, `${r.rank ?? i + 1}`, bx + 12, y, 11, i === 0 ? WHITE : GREEN, 0.9);
-    drawText(ctx, String(r.name || '玩家').slice(0, 7), bx + 30, y, 11, GREEN, self ? 1 : 0.75);
-    drawTextRight(ctx, String(r.score ?? 0), bx + cw - 10, y, 11, GREEN, 0.9);
+  // ---- left: tilted loadout sidebar
+  const hp0 = project(gazePoint(anchor, SIDEBAR_YAW, 19.5 * DEG), view, basis, 0, 0);
+  if (hp0) {
+    drawText(ctx, GAME_NAME, hp0.x - 82, hp0.y, 24, GREEN, 0.22);
+    drawText(ctx, GAME_NAME, hp0.x - 80, hp0.y, 24, GREEN, 1);
+    drawText(ctx, 'LOADOUT // 作战菜单', hp0.x - 79, hp0.y + 20, 10, GREEN, 0.55);
+  }
+  const layout = menu.items.map((it) => HOME_LAYOUT[it.id] || HOME_LAYOUT.start);
+  const quads = layoutPanels(layout, anchor, view, basis);
+  menu.items.forEach((item, i) => {
+    const q = quads[i];
+    if (!q || !q.onScreen) return;
+    const on = i === menu.index;
+    const [tl, tr, br, bl] = q.pts;
+    // body
+    slotPath(ctx, q); ctx.fillStyle = '#000000'; ctx.fill();
+    ctx.globalAlpha = base * (on ? 0.12 : 0.04); slotPath(ctx, q); ctx.fillStyle = GREEN; ctx.fill();
+    ctx.globalAlpha = base * (on ? 1 : 0.45); slotPath(ctx, q); ctx.strokeStyle = on ? WHITE : GREEN; ctx.lineWidth = on ? 1.6 : 1; ctx.stroke();
+    ctx.globalAlpha = base;
+    // magazine round on the left: lit for the selected slot
+    const ml = lerpPt(tl, bl, 0.5);
+    ctx.globalAlpha = base * (on ? 1 : 0.4);
+    if (on) { ctx.fillStyle = WHITE; ctx.fillRect(ml.x - 15, ml.y - 5, 7, 10); ctx.beginPath(); ctx.moveTo(ml.x - 15, ml.y - 5); ctx.lineTo(ml.x - 11.5, ml.y - 9); ctx.lineTo(ml.x - 8, ml.y - 5); ctx.closePath(); ctx.fill(); }
+    else { ctx.strokeStyle = GREEN; ctx.lineWidth = 1; rectStroke(ctx, ml.x - 15, ml.y - 5, 7, 10); }
+    ctx.globalAlpha = base;
+    // text: number, label, sub on the right
+    const left = lerpPt(tl, bl, 0.5), right = lerpPt(tr, br, 0.5);
+    const at = (f) => lerpPt(left, right, f);
+    const num = at(0.07), lab = at(0.2), sub = at(0.95);
+    drawText(ctx, String(i + 1).padStart(2, '0'), num.x, num.y, 10, on ? WHITE : GREEN, on ? 0.9 : 0.45);
+    if (on) {
+      const sl = (T * 30) % 8;
+      ctx.globalAlpha = base * pulse; ctx.strokeStyle = WHITE; ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.moveTo(lab.x - 3 + sl * 0.2, lab.y - 4); ctx.lineTo(lab.x + 1 + sl * 0.2, lab.y); ctx.lineTo(lab.x - 3 + sl * 0.2, lab.y + 4); ctx.stroke();
+      ctx.globalAlpha = base;
+    }
+    drawText(ctx, item.label, lab.x + 8, lab.y, on ? 15 : 14, on ? WHITE : GREEN, on ? 1 : 0.75);
+    if (item.sub) drawTextRight(ctx, String(item.sub).slice(0, 5), sub.x, sub.y, 11, GREEN, on ? 0.9 : 0.5);
   });
-  const me = bp.me;
-  const foot = me && me.rank ? `我的最佳 第 ${me.rank} 名 · ${me.score}` : acc.signedIn ? '打一局，成绩自动上传' : '选择「登录 Rokid 账号」上榜';
-  drawText(ctx, foot, bx + 10, by + ch - 12, 9, GREEN, 0.55);
+  if (!anyPanelOnScreen(quads)) drawMenuArrow(ctx, game, view, { yaw: anchor.yaw + SIDEBAR_YAW, pitch: anchor.pitch }, '菜单在这边 · 滑动召回');
 
-  // ---- footer
-  ctx.fillStyle = '#000000';
-  ctx.fillRect(0, height - 18, width, 18);
-  drawTextCentered(ctx, '前后滑动选择 · 轻拍确认', width / 2, height - 9, 10, GREEN, 0.5);
+  // ---- screen-locked top bar + hints
+  ctx.globalAlpha = base * 0.35; ctx.strokeStyle = GREEN; ctx.lineWidth = 1;
+  line(ctx, 10, 30, width - 10, 30);
+  ctx.globalAlpha = base;
+  if (game.best > 0) {
+    drawText(ctx, 'HI', 12, 15, 10, GREEN, 0.55);
+    drawPixelText(ctx, String(game.best).padStart(5, '0'), 28, 9, 2, GREEN);
+  }
+  const acc = opts.account || {};
+  const ax = width - 148, ay = 15;
+  circle(ctx, ax + 8, ay, 7, null, acc.signedIn ? GREEN : GREEN_DIM, 1.2);
+  if (acc.signedIn) drawTextCentered(ctx, String(acc.name || '玩').slice(0, 1), ax + 8, ay, 10, WHITE, 0.95);
+  drawText(ctx, acc.loading ? '登录中…' : acc.signedIn ? `${String(acc.name).slice(0, 8)} · ${acc.provider === 'rokid' ? 'ROKID' : 'LOCAL'}` : '未登录 · GUEST', ax + 20, ay, 10, GREEN, acc.signedIn ? 0.9 : 0.55);
+  if (acc.message) drawTextCentered(ctx, String(acc.message).slice(0, 26), width / 2, height - 32, 10, GREEN, 0.6);
+  drawMenuReticle(ctx, game, view, menu.hover >= 0 || !!menu.targetHover);
+  const hint = menu.hover >= 0 || menu.targetHover ? '轻拍确认 · 瞄准怪物轻拍 = 试射' : '直接轻拍 = 开始游戏 · 准星对准选项再轻拍';
+  drawTextCentered(ctx, hint, width / 2, height - 12, 11, GREEN, 0.55);
 }
 
 // -------------------------------------------------------------------- api ----

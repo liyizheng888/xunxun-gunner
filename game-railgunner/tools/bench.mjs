@@ -53,7 +53,7 @@ function run(label, setup, opts) {
     const alive = g.objects.filter((o) => o.alive).length;
     if (alive < 16) { const o = g.spawn({ kind: 'drone', a: (Math.random() - 0.5) * 50 * DEG, d: 20 }); o.bornAt = -10; }
     if (g.phase !== 'playing') { g.hearts = 5; g.phase = 'playing'; }
-    if (g.pendingChoices > 0 && !g.choosing && label === 'level-up') { g.choosing = true; g.choice = { options: ['rapid', 'chain', 'vital'], index: 1 }; }
+    if (g.pendingChoices > 0 && !g.choosing && label === 'level-up') { g.choosing = true; g.choice = { options: ['rapid', 'chain', 'vital'], index: 1, hover: 1, anchor: { yaw: 0, pitch: 0 } }; }
     if (label !== 'level-up' && g.choosing) { g.chooseSkill(0); }
   }
   times.sort((a, b) => a - b);
@@ -67,7 +67,7 @@ run('play lowFx', busyGame, { lowFx: true });
 run('play q1', busyGame, { lowFx: true, quality: 1 });
 run('play q0', busyGame, { lowFx: true, quality: 0 });
 run('play+skills', () => { const g = busyGame(); g.skills = { rapid: 4, heavy: 1, splash: 3, chain: 3, slow: 3 }; return g; }, { lowFx: true });
-run('level-up', () => { const g = busyGame(); g.update(1 / 30, {}); g.pendingChoices = 1; g.choosing = true; g.choice = { options: ['rapid', 'chain', 'vital'], index: 1 }; return g; }, { lowFx: true });
+run('level-up', () => { const g = busyGame(); g.update(1 / 30, {}); g.pendingChoices = 1; g.choosing = true; g.choice = { options: ['rapid', 'chain', 'vital'], index: 1, hover: 1, anchor: { yaw: 0, pitch: 0 } }; return g; }, { lowFx: true });
 run('play fullFx', busyGame, { lowFx: false });
 
 
@@ -75,11 +75,12 @@ run('play fullFx', busyGame, { lowFx: false });
 {
   const g = createGame({ seed: 1 });
   const ctx = countingCtx();
-  const opts = { lowFx: true, medalCount: { unlocked: 3, total: 12 } };
+  const items = ['start', 'board', 'account', 'medals', 'sens'].map((id) => ({ id, label: id, sub: '' }));
+  const opts = { lowFx: true, medalCount: { unlocked: 3, total: 12 }, menu: { items, index: 0, hover: 0, anchor: { yaw: 0, pitch: 0 } }, boardPreview: { entries: [{ rank: 1, name: 'A', score: 1 }] } };
   for (let i = 0; i < 60; i += 1) { g.update(1 / 30, {}); draw(ctx, g, opts); }
   for (const k of Object.keys(ctx.counts)) delete ctx.counts[k];
   const times = [];
-  for (let i = 0; i < FRAMES; i += 1) { const t0 = performance.now(); g.update(1 / 30, {}); draw(ctx, g, opts); times.push(performance.now() - t0); }
+  for (let i = 0; i < FRAMES; i += 1) { const t0 = performance.now(); g.update(1 / 30, { look: { yaw: Math.sin(i / 30) * 0.2, pitch: 0, roll: 0 } }); draw(ctx, g, opts); times.push(performance.now() - t0); }
   times.sort((a, b) => a - b);
   const calls = Object.values(ctx.counts).reduce((a, b) => a + b, 0) / FRAMES;
   console.log(`${'home'.padEnd(14)} median ${times[FRAMES >> 1].toFixed(3)}ms  p95 ${times[Math.floor(FRAMES * 0.95)].toFixed(3)}ms  calls/frame ${calls.toFixed(0)}`);

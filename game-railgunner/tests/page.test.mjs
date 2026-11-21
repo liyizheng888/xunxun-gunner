@@ -39,6 +39,8 @@ async function harness() {
 }
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+// a key as the glasses send it: keydown then keyup
+function key(page, code) { page.onKeyDown({ code, preventDefault() {} }); page.onKeyUp({ code, preventDefault() {} }); }
 // page-level actions (what the gesture gate calls)
 const templeTap = async (page) => { page.onTap(); };
 const close = (page) => { page.onUnload(); delete globalThis.AbsoluteOrientationSensor; };
@@ -87,7 +89,7 @@ test('login from the home menu reads the account and shows it on the home screen
   try {
     page.auth.logout();
     page.menuIndex = 2;
-    assert.equal(page.menuItems()[2].label, '登录 Rokid 账号');
+    assert.equal(page.menuItems()[2].label, '登录');
     await templeTap(page);
     for (let i = 0; i < 50 && page.loggingIn; i += 1) await wait(10);
     assert.ok(page.auth.state.profile, 'profile read (local fallback without the Rokid host)');
@@ -402,5 +404,77 @@ test('keys are taken over (preventDefault) except Back on the home screen', asyn
     assert.equal(prevented('ArrowDown'), true);
     assert.equal(prevented('ArrowLeft'), true);
     assert.equal(prevented('Enter'), true);
+  } finally { close(page); }
+});
+
+test('home: aiming the crosshair at a tile highlights it, a tap opens it', async () => {
+  const { page } = await harness();
+  try {
+    const DEG = Math.PI / 180;
+    page.game.update(0.05, { look: { yaw: -15 * DEG, pitch: 5.75 * DEG, roll: 0 } });
+    page.updateHomeHover();
+    assert.equal(page.menuItems()[page.menuIndex].id, 'board');
+    assert.equal(page.homeHover, page.menuIndex);
+    tap(page);
+    assert.equal(page.screen, 'board');
+  } finally { close(page); }
+});
+
+test('home: when the menu is out of view, a swipe calls it back in front of you', async () => {
+  const { page } = await harness();
+  try {
+    const DEG = Math.PI / 180;
+    page.game.update(0.05, { look: { yaw: 80 * DEG, pitch: 0, roll: 0 } });
+    swipe(page, 1);
+    assert.ok(Math.abs(page.homeAnchor.yaw - 80 * DEG) < 1e-6, 'menu re-hung where you look');
+    page.game.update(0.05, { look: { yaw: 80 * DEG - 15 * DEG, pitch: 11.5 * DEG, roll: 0 } });
+    page.updateHomeHover();
+    assert.equal(page.menuItems()[page.menuIndex].id, 'start', 'the re-hung sidebar is where you look');
+  } finally { close(page); }
+});
+
+test('home firing range: aim at the showcase monster and tap to shoot it; the next one steps in', async () => {
+  const { page } = await harness();
+  try {
+    const DEG = Math.PI / 180;
+    page.game.update(0.05, { look: { yaw: 15 * DEG, pitch: 2 * DEG, roll: 0 } });
+    page.updateHomeHover();
+    assert.equal(page.homeTargetHover, true);
+    const before = page.showcase.index;
+    tap(page);
+    assert.equal(page.screen, 'game', 'shooting does not open a menu item');
+    assert.equal(page.game.phase, 'ready');
+    assert.ok(page.showcase.shotAt >= 0, 'shot fired');
+    for (let i = 0; i < 5; i += 1) page.game.update(0.1, {});
+    page.updateShowcase();
+    assert.equal(page.showcase.index, before + 1, 'the next monster steps in');
+  } finally { close(page); }
+});
+
+test('home comfort: a plain tap starts a game without aiming at anything', async () => {
+  const { page } = await harness();
+  try {
+    page.updateHomeHover();
+    assert.equal(page.menuItems()[page.menuIndex].id, 'start');
+    tap(page);
+    assert.notEqual(page.game.phase, 'ready', 'the game started');
+  } finally { close(page); }
+});
+
+test('home comfort: looking away for a moment makes the menu glide back in front', async () => {
+  const { page } = await harness();
+  try {
+    const DEG = Math.PI / 180;
+    const startYaw = page.homeAnchor.yaw;
+    page.game.update(0.05, { look: { yaw: 50 * DEG, pitch: 0, roll: 0 } });
+    page.followHome(0.5);
+    assert.equal(page.homeAnchor.yaw, startYaw, 'a short glance does not move the menu');
+    for (let i = 0; i < 40; i += 1) page.followHome(0.05);
+    assert.ok(Math.abs(page.homeAnchor.yaw - 50 * DEG) < 2 * DEG, 'the menu followed the head');
+    assert.equal(page.following, false, 'and settled');
+    const settled = page.homeAnchor.yaw;
+    page.game.update(0.05, { look: { yaw: 60 * DEG, pitch: 0, roll: 0 } });
+    page.followHome(2);
+    assert.ok(Math.abs(page.homeAnchor.yaw - settled) < 1e-9, 'small head moves inside the menu leave it put');
   } finally { close(page); }
 });

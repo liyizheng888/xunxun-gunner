@@ -25,20 +25,26 @@ if (scene === 'title' || scene === 'home' || scene === 'home-first') {
   opts.medalCount = { unlocked: 5, total: 12 };
   game.t = Number(process.env.T ?? 13.2); // which monster is on show (4 s each)
   const items = (signed) => [
-    { id: 'start', label: '开始游戏', sub: signed ? '' : '首次先测灵敏度' },
+    { id: 'start', label: '开始游戏', sub: signed ? '' : '先测灵敏度' },
     { id: 'board', label: '排行榜', sub: signed ? '第 4 名' : '' },
-    { id: 'account', label: signed ? '账号' : '登录 Rokid 账号', sub: signed ? '小迅' : '' },
+    { id: 'account', label: signed ? '账号' : '登录', sub: signed ? '小迅' : 'Rokid' },
     { id: 'medals', label: '勋章', sub: '5 / 12' },
     { id: 'sens', label: '灵敏度', sub: '1.32×' },
   ];
   if (scene === 'home-first') {
     opts.firstRun = true; game.best = 0;
-    opts.menu = { items: items(false), index: 2 };
+    // looking at the login slot on the sidebar
+    game.update(0, { look: { yaw: -15 * DEG, pitch: 0, roll: 0 } });
+    opts.menu = { items: items(false), index: 2, hover: 2, anchor: { yaw: 0, pitch: 0 }, showcase: { index: 0, since: game.t - 2, shotAt: -1 } };
     opts.account = { signedIn: false, name: '', provider: 'guest', message: '' };
     opts.boardPreview = { entries: [], online: false };
   } else {
     opts.sens = { yaw: 1.32, pitch: 1.16 };
-    opts.menu = { items: items(true), index: Number(process.env.MENU ?? 0) };
+    // looking straight ahead between the sidebar and the scope; Start highlighted
+    const lookYaw = Number(process.env.LOOK_YAW ?? 0) * DEG, lookPitch = Number(process.env.LOOK_PITCH ?? 0) * DEG;
+    game.update(0, { look: { yaw: lookYaw, pitch: lookPitch, roll: 0 } });
+    opts.menu = { items: items(true), index: Number(process.env.MENU ?? 0), hover: -1, anchor: { yaw: 0, pitch: 0 },
+      targetHover: !!process.env.ON_TARGET, showcase: { index: Number(process.env.SHOW ?? 3), since: game.t - 2, shotAt: -1 } };
     opts.account = { signedIn: true, name: '小迅', provider: 'rokid', message: '' };
     opts.boardPreview = {
       online: true,
@@ -134,7 +140,9 @@ if (scene === 'title' || scene === 'home' || scene === 'home-first') {
     game.xpLevel = 7; game.xp = 0; game.xpNext = 60;
     game.pendingChoices = 1;
     game.choosing = true;
-    game.choice = { options: ['rapid', 'chain', 'vital'], index: Number(process.env.PICK ?? 1) };
+    // cards hang where the player was looking; now aiming at the right one
+    game.choice = { options: ['rapid', 'chain', 'vital'], index: 1, hover: 1, anchor: { yaw: game.yaw, pitch: game.pitch } };
+    game.update(0, { look: { yaw: game.yaw + (Number(process.env.PICK ?? 1) - 1) * 20 * DEG, pitch: game.pitch, roll: 0 } });
     game.t += 0.3;
   } else if (scene === 'pause') {
     settle({ yaw: 4 * DEG, pitch: -0.1, roll: 0.05 });

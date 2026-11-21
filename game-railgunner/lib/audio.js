@@ -250,6 +250,10 @@ export function createSfx() {
       notes.forEach((f, i) => tone({ freq: f, dur: 0.1, type: 'square', vol: 0.12, delay: i * 0.08 }));
       intensity = Math.min(3, intensity + 1); // later waves get a busier soundtrack
     },
+    hover() {
+      // the crosshair moved onto another option: a soft tick
+      tone({ freq: 1200, dur: 0.025, type: 'sine', vol: 0.05 });
+    },
     levelup() {
       // rising fanfare: the run pauses for the skill cards
       [392, 523, 659, 784, 1046].forEach((f, i) => tone({ freq: f, dur: 0.11, type: 'triangle', vol: 0.15, delay: i * 0.06 }));

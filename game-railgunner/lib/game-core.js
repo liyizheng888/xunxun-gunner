@@ -15,6 +15,7 @@
 
 import { cameraBasis, clamp, createView, lookAt, project, wrapAngle } from './math3d.js';
 import { MAX_XP_LEVEL, SKILL_VALUES, XP_BY_KIND, rollOptions, xpToNext } from './skills.js';
+import { CARD_LAYOUT, layoutOnScreen, pickUnderCrosshair } from './gaze.js';
 
 export const VIEW = createView(480, 352, 55);
 
@@ -200,7 +201,8 @@ export function createGame(options = {}) {
   const openChoice = () => {
     if (game.choosing || game.pendingChoices <= 0 || game.phase !== 'playing') return;
     game.choosing = true;
-    game.choice = { options: rollOptions(game.rng, game.skills, 3), index: 1 };
+    // cards are placed in space around where the player is looking
+    game.choice = { options: rollOptions(game.rng, game.skills, 3), index: 1, hover: 1, anchor: { yaw: game.yaw, pitch: game.pitch } };
     game.emit('levelup', { level: game.xpLevel - game.pendingChoices + 1, options: game.choice.options });
   };
 
@@ -225,6 +227,22 @@ export function createGame(options = {}) {
       return true;
     }
     return false;
+  };
+
+  /** Screen rectangles of the level-up cards (shared with the renderer). */
+  game.cardRects = () => (game.choice ? layoutOnScreen(CARD_LAYOUT, game.choice.anchor, game.view, game.basis) : []);
+
+  // the card under the crosshair becomes the highlighted one
+  const updateCardHover = () => {
+    if (!game.choice) return;
+    const hit = pickUnderCrosshair(game.cardRects(), game.view);
+    // the crosshair takes over only when it moves onto a different card, so a
+    // swipe's choice sticks until the player aims somewhere new
+    if (hit >= 0 && hit !== game.choice.hover && hit !== game.choice.index) {
+      game.choice.index = hit;
+      game.emit('hover', { index: hit });
+    }
+    game.choice.hover = hit;
   };
 
   /** Move the highlight on the level-up cards. */
@@ -531,8 +549,12 @@ export function createGame(options = {}) {
     game.healFlash = Math.max(0, game.healFlash - dt);
     game.autoCooldown = Math.max(0, game.autoCooldown - dt);
 
+    // the head always steers the camera (home, cards, result), even when the world waits
+    if (input.look) game.setLook(input.look);
+    cameraBasis(game.yaw, game.pitch, game.basis);
+
     if (game.phase !== 'playing') return game;
-    if (game.choosing) return game; // level-up cards are open: the world waits
+    if (game.choosing) { updateCardHover(); return game; } // level-up: the world waits, the crosshair picks
 
     game.timeAlive += dt;
     if (timeLimit && game.timeAlive >= timeLimit) {
@@ -541,8 +563,6 @@ export function createGame(options = {}) {
       game.emit('over', { score: game.score, timed: true });
       return game;
     }
-    if (input.look) game.setLook(input.look);
-    cameraBasis(game.yaw, game.pitch, game.basis);
     // neck comfort is about the real head angle, not the gain-scaled view
     const head = Number.isFinite(input.headYaw) ? input.headYaw : game.yaw;
     game.neckStrain = Math.abs(head) > NECK_LIMIT ? game.neckStrain + dt : 0;
