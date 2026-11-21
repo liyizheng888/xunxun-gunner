@@ -39,6 +39,7 @@ export const FRAME_SLOW_MS = 1000 / 30;
 const SLOW_IF_AVG_MS = 9;   // average JS time per frame above this -> 30 fps
 const FAST_IF_AVG_MS = 4.5; // ...and below this for 4 s -> back to 60 fps
 const STATIC_MS = 250;      // idle redraw rate for static screens
+const HOME_IDLE_MS = 1200;  // home is a calm menu: redraw only on changes (plus a slow showcase tick)
 const LOWER_Q_IF_AVG_MS = 20; // even at 30 fps a frame costs more than this -> less monster detail
 const RAISE_Q_IF_AVG_MS = 8;
 const raf = () => (typeof globalThis.requestAnimationFrame === 'function' ? globalThis.requestAnimationFrame : null);
@@ -76,6 +77,8 @@ export function createRailGunner() {
       this.homeHover = -1;                    // menu slot under the crosshair
       this.homeTargetHover = false;           // crosshair on the showcase monster
       this.showcase = { index: 0, since: 0, shotAt: -1 }; // home firing range
+      this.homeSig = '';
+      this.homeRenderedAt = 0;
       this.lookAwayFor = 0;                   // seconds spent looking away from the home menu
       this.following = false;                 // home menu gliding back in front
       this.menu = null;          // pause / result options: { kind, items, index, openedAt }
@@ -487,7 +490,10 @@ export function createRailGunner() {
       const usingRaf = !!raf();
       // pace: under rAF skip host frames until our interval has passed
       const overlay = !!this.menu || this.game.choosing; // frozen world + cards: 30 fps is plenty
-      const interval = this.isStaticScreen() ? STATIC_MS : overlay ? Math.max(this.frameMs, FRAME_SLOW_MS) : this.frameMs;
+      const home = this.isHome(); // animated, but a calm menu: 30 fps is plenty
+      const interval = this.isStaticScreen()
+        ? STATIC_MS
+        : (overlay || home) ? Math.max(this.frameMs, FRAME_SLOW_MS) : this.frameMs;
       if (this.lastFrameAt && t - this.lastFrameAt < interval - 2 && !(this.isStaticScreen() && this.dirty)) {
         this.schedule(usingRaf && !this.isStaticScreen() ? 0 : interval - (t - this.lastFrameAt));
         return;
@@ -515,7 +521,7 @@ export function createRailGunner() {
         }
       }
       if (usingRaf && !this.isStaticScreen()) this.schedule(0);
-      else this.schedule((this.isStaticScreen() ? STATIC_MS : this.frameMs) - (now() - t));
+      else this.schedule((this.isStaticScreen() ? STATIC_MS : interval) - (now() - t));
     },
 
     frame(t) {
@@ -571,6 +577,20 @@ export function createRailGunner() {
       }
       this.render();
       this.devFrameMs = this.devFrameMs * 0.9 + (now() - t) * 0.1;
+      if (this.isHome()) {
+        const sc = this.showcase || {};
+        const bp = this.board || {};
+        const sig = [this.menuIndex, this.homeHover, this.homeTargetHover, sc.index, sc.shotAt,
+          bp.loading, (bp.entries || []).length, bp.message].join('|');
+        const idle = now() - (this.homeRenderedAt || 0);
+        if (sig === this.homeSig && !this.dirty && idle < HOME_IDLE_MS) {
+          this.schedule(Math.min(50, HOME_IDLE_MS - idle)); // keep polling gaze at 20 Hz without drawing
+          return;
+        }
+        this.homeSig = sig;
+        this.homeRenderedAt = now();
+      }
+      this.render();
       if (now() - this.devFpsAt >= 1000) {
         this.devFps = this.devFrames;
         this.devFrames = 0;

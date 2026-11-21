@@ -43,9 +43,11 @@ test('home sidebar: every slot can be aimed at within comfortable reach, slots n
     assert.ok(quads[i].pts[0].y > quads[i - 1].pts[3].y, `slot ${i} below slot ${i - 1} on the left`);
     assert.ok(quads[i].pts[1].y > quads[i - 1].pts[2].y, `slot ${i} below slot ${i - 1} on the right`);
   }
-  // tilted toward the centre: the outer (left) edge is shorter than the inner edge
+  // only a slight spatial tilt: the panel reads as a list, not a skewed 45° slab
   const q = quads[2];
-  assert.ok(q.pts[3].y - q.pts[0].y < q.pts[2].y - q.pts[1].y);
+  const leftH = q.pts[3].y - q.pts[0].y;
+  const rightH = q.pts[2].y - q.pts[1].y;
+  assert.ok(Math.abs(leftH - rightH) / rightH < 0.25, 'panel is only slightly angled');
   const tq = panelQuad(anchor, HOME_TARGET, VIEW, basisAt(HOME_TARGET.dYaw, HOME_TARGET.dPitch));
   assert.ok(crosshairInQuad(tq, VIEW), 'aiming at the monster hits the target');
   assert.equal(pickPanel(layoutPanels(items, anchor, VIEW, basisAt(HOME_TARGET.dYaw, HOME_TARGET.dPitch)), VIEW), -1, 'and no menu slot');

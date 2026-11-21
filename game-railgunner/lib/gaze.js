@@ -113,18 +113,18 @@ export function anyPanelOnScreen(quads) {
  * Home: a tilted "loadout" sidebar on the left (five slots, yaw −15°, pitch
  * +11.5°…−11.5°: small head turns) and the monster target on the right.
  */
-export const SIDEBAR_YAW = -15 * DEG;
-export const SIDEBAR_TURN = 45 * DEG;
-const SLOT_PITCH = [11.5, 5.75, 0, -5.75, -11.5].map((d) => d * DEG);
+export const SIDEBAR_YAW = -17 * DEG;
+export const SIDEBAR_TURN = 6 * DEG;
+const SLOT_PITCH = [12, 6, 0, -6, -12].map((d) => d * DEG);
 export const HOME_LAYOUT = {
-  start: { dYaw: SIDEBAR_YAW, dPitch: SLOT_PITCH[0], w: 156, h: 32, turn: SIDEBAR_TURN },
-  board: { dYaw: SIDEBAR_YAW, dPitch: SLOT_PITCH[1], w: 156, h: 32, turn: SIDEBAR_TURN },
-  account: { dYaw: SIDEBAR_YAW, dPitch: SLOT_PITCH[2], w: 156, h: 32, turn: SIDEBAR_TURN },
-  medals: { dYaw: SIDEBAR_YAW, dPitch: SLOT_PITCH[3], w: 156, h: 32, turn: SIDEBAR_TURN },
-  sens: { dYaw: SIDEBAR_YAW, dPitch: SLOT_PITCH[4], w: 156, h: 32, turn: SIDEBAR_TURN },
+  start: { dYaw: SIDEBAR_YAW, dPitch: SLOT_PITCH[0], w: 172, h: 32, turn: SIDEBAR_TURN },
+  board: { dYaw: SIDEBAR_YAW, dPitch: SLOT_PITCH[1], w: 172, h: 32, turn: SIDEBAR_TURN },
+  account: { dYaw: SIDEBAR_YAW, dPitch: SLOT_PITCH[2], w: 172, h: 32, turn: SIDEBAR_TURN },
+  medals: { dYaw: SIDEBAR_YAW, dPitch: SLOT_PITCH[3], w: 172, h: 32, turn: SIDEBAR_TURN },
+  sens: { dYaw: SIDEBAR_YAW, dPitch: SLOT_PITCH[4], w: 172, h: 32, turn: SIDEBAR_TURN },
 };
 /** The showcase monster's scope on the right: aim + tap = a practice shot. */
-export const HOME_TARGET = { dYaw: 15 * DEG, dPitch: 2 * DEG, w: 140, h: 140, turn: 0 };
+export const HOME_TARGET = { dYaw: 16 * DEG, dPitch: 2 * DEG, w: 140, h: 140, turn: 0 };
 
 /** Lazy follow: looking this far away for this long makes the home menu glide back in front. */
 export const FOLLOW_YAW = 30 * DEG;

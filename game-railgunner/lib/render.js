@@ -1463,39 +1463,20 @@ function drawHome(ctx, game, view, opts) {
     ctx.globalAlpha = base;
     const [name, trait] = HOME_INFO[kind];
     const threat = { drone: 1, barrel: 2, blocker: 2, armor: 3 }[kind];
-    drawText(ctx, 'TARGET', cx - b, cy - b - 12, 10, GREEN, 0.6);
-    drawText(ctx, name, cx - b + 50, cy - b - 12, 14, hot ? WHITE : GREEN, 0.95);
+    drawText(ctx, `TARGET  ${name}`, cx - b, cy - b - 12, hot ? 13 : 12, hot ? WHITE : GREEN, hot ? 0.95 : 0.75);
     for (let k = 0; k < 3; k += 1) {
       ctx.globalAlpha = base * (k < threat ? 0.9 : 0.25); ctx.fillStyle = GREEN;
       ctx.fillRect(cx + b - 30 + k * 10, cy - b - 17, 7, 10);
     }
     ctx.globalAlpha = base;
-    drawText(ctx, `DIST ${d.toFixed(1)}m`, cx - b, cy + b + 12, 10, GREEN, 0.55);
-    drawTextRight(ctx, hot ? '轻拍射击' : trait.split(' · ')[0], cx + b, cy + b + 12, hot ? 12 : 10, hot ? WHITE : GREEN, hot ? pulse : 0.55);
+    drawText(ctx, `DIST ${d.toFixed(1)}m · ${hot ? '轻拍射击' : trait.split(' · ')[0]}`, cx - b, cy + b + 12, 10, hot ? WHITE : GREEN, hot ? 0.9 : 0.55);
     if (shot && T - sc.shotAt < 0.25) { ctx.globalAlpha = base * (1 - (T - sc.shotAt) / 0.25); circle(ctx, cx, cy, 10 + (T - sc.shotAt) * 120, null, WHITE, 2); ctx.globalAlpha = base; }
   }
-  // TOP SHOOTERS under the scope
-  const lbp = project(gazePoint(anchor, HOME_TARGET.dYaw, -19.5 * DEG), view, basis, 0, 0);
-  if (lbp) {
-    const bp = opts.boardPreview || {};
-    const bw = 176, bh = 66, x0 = lbp.x - bw / 2, y0 = lbp.y - bh / 2;
-    ctx.fillStyle = '#000000'; ctx.fillRect(x0, y0, bw, bh);
-    ctx.globalAlpha = base * 0.35; ctx.strokeStyle = GREEN; ctx.lineWidth = 1; rectStroke(ctx, x0, y0, bw, bh); ctx.globalAlpha = base;
-    drawText(ctx, bp.online ? 'TOP SHOOTERS' : 'TOP SHOOTERS · 本机', x0 + 8, y0 + 10, 10, GREEN, 0.6);
-    const rows = (bp.entries || []).slice(0, 3);
-    if (!rows.length) drawText(ctx, '还没有成绩 · 出击上榜', x0 + 8, y0 + 36, 11, GREEN, 0.6);
-    rows.forEach((r, i) => {
-      const y = y0 + 26 + i * 14;
-      drawText(ctx, `${r.rank ?? i + 1}`, x0 + 8, y, 11, i === 0 ? WHITE : GREEN, 0.9);
-      drawText(ctx, String(r.name || '玩家').slice(0, 6), x0 + 24, y, 11, GREEN, 0.8);
-      drawTextRight(ctx, String(r.score ?? 0), x0 + bw - 8, y, 11, GREEN, 0.9);
-    });
-  }
+  // (home leaderboard card removed: it duplicated the leaderboard screen and cost draw calls)
 
   // ---- left: tilted loadout sidebar
   const hp0 = project(gazePoint(anchor, SIDEBAR_YAW, 19.5 * DEG), view, basis, 0, 0);
   if (hp0) {
-    drawText(ctx, GAME_NAME, hp0.x - 82, hp0.y, 24, GREEN, 0.22);
     drawText(ctx, GAME_NAME, hp0.x - 80, hp0.y, 24, GREEN, 1);
     drawText(ctx, 'LOADOUT // 作战菜单', hp0.x - 79, hp0.y + 20, 10, GREEN, 0.55);
   }
@@ -1521,14 +1502,13 @@ function drawHome(ctx, game, view, opts) {
     const left = lerpPt(tl, bl, 0.5), right = lerpPt(tr, br, 0.5);
     const at = (f) => lerpPt(left, right, f);
     const num = at(0.07), lab = at(0.2), sub = at(0.95);
-    drawText(ctx, String(i + 1).padStart(2, '0'), num.x, num.y, 10, on ? WHITE : GREEN, on ? 0.9 : 0.45);
     if (on) {
       const sl = (T * 30) % 8;
       ctx.globalAlpha = base * pulse; ctx.strokeStyle = WHITE; ctx.lineWidth = 1.6;
       ctx.beginPath(); ctx.moveTo(lab.x - 3 + sl * 0.2, lab.y - 4); ctx.lineTo(lab.x + 1 + sl * 0.2, lab.y); ctx.lineTo(lab.x - 3 + sl * 0.2, lab.y + 4); ctx.stroke();
       ctx.globalAlpha = base;
     }
-    drawText(ctx, item.label, lab.x + 8, lab.y, on ? 15 : 14, on ? WHITE : GREEN, on ? 1 : 0.75);
+    drawText(ctx, `${String(i + 1).padStart(2, '0')}  ${item.label}`, num.x, lab.y, on ? 15 : 14, on ? WHITE : GREEN, on ? 1 : 0.75);
     if (item.sub) drawTextRight(ctx, String(item.sub).slice(0, 5), sub.x, sub.y, 11, GREEN, on ? 0.9 : 0.5);
   });
   if (!anyPanelOnScreen(quads)) drawMenuArrow(ctx, game, view, { yaw: anchor.yaw + SIDEBAR_YAW, pitch: anchor.pitch }, '菜单在这边 · 滑动召回');
@@ -1546,7 +1526,7 @@ function drawHome(ctx, game, view, opts) {
   circle(ctx, ax + 8, ay, 7, null, acc.signedIn ? GREEN : GREEN_DIM, 1.2);
   if (acc.signedIn) drawTextCentered(ctx, String(acc.name || '玩').slice(0, 1), ax + 8, ay, 10, WHITE, 0.95);
   drawText(ctx, acc.loading ? '登录中…' : acc.signedIn ? `${String(acc.name).slice(0, 8)} · ${acc.provider === 'rokid' ? 'ROKID' : 'LOCAL'}` : '未登录 · GUEST', ax + 20, ay, 10, GREEN, acc.signedIn ? 0.9 : 0.55);
-  if (acc.message) drawTextCentered(ctx, String(acc.message).slice(0, 26), width / 2, height - 32, 10, GREEN, 0.6);
+  if (acc.message && !acc.signedIn) drawText(ctx, String(acc.message).slice(0, 16), 12, height - 30, 10, GREEN, 0.55);
   drawMenuReticle(ctx, game, view, menu.hover >= 0 || !!menu.targetHover);
   const hint = menu.hover >= 0 || menu.targetHover ? '轻拍确认 · 瞄准怪物轻拍 = 试射' : '直接轻拍 = 开始游戏 · 准星对准选项再轻拍';
   drawTextCentered(ctx, hint, width / 2, height - 12, 11, GREEN, 0.55);
