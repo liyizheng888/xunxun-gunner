@@ -5,7 +5,7 @@
 //
 // Brightness is the only "colour" on a single-green display, so everything is
 // placed on five levels:
-//   L0 sky/stars 4–10% · L1 far city 10–25% · L2 ground grid 14–35%
+//   L0 sky/stars 4–10% · L1 ruins 10–38% · L2 ground grid 14–35%
 //   L3 HUD, rings, boundaries 40–75% · L4 enemies, lock, hits 85–100%
 // Pure black is transparent on the glasses, so nothing is ever drawn black
 // except to clear the frame.
@@ -14,8 +14,9 @@ import { cameraBasis, clamp, createView, project, wrapAngle } from './math3d.js'
 import { drawPixelText, pixelTextWidth } from './pixel-font.js';
 import { GAME_NAME, GAME_TAGLINE, RENDER_STYLE, ENEMY_SPRITES } from './config.js';
 import { buildMesh, rotateX, rotateY, VISUAL_SCALE } from './mesh3d.js';
+import { RUINS, SMOKE } from './ruins.js';
 import { MAX_XP_LEVEL, describeOption } from './skills.js';
-import { HOME_LAYOUT, HOME_TARGET, SIDEBAR_YAW, anyOnScreen, anyPanelOnScreen, gazePoint, layoutPanels, panelQuad } from './gaze.js';
+import { anyOnScreen, gazePoint } from './gaze.js';
 import { ARC_MAX, DEFENSE_R, MAX_HEARTS, PULSE_R } from './game-core.js';
 
 export const GREEN = '#40ff5e';
@@ -28,6 +29,7 @@ const GROUND_Y = -1.06;
 const DEFAULT_VIEW = createView(480, 352, 55);
 const DEG = Math.PI / 180;
 let LOW_FX = false;
+let MANUAL = false; // no head data: swipes switch targets
 // Only a slice of head roll tilts the camera: the horizon stays readable.
 const ROLL_VISUAL = 0.2;
 const rollOf = (game) => game.roll * ROLL_VISUAL;
@@ -120,6 +122,16 @@ function worldPath(ctx, pts, view, basis, roll) {
   if (run > 1) ctx.stroke();
 }
 
+/** Add one world-space segment to the current path (many segments, one stroke). */
+function worldSeg(ctx, a, b, view, basis, roll) {
+  const p = project(a, view, basis, 0, roll);
+  const q = p && project(b, view, basis, 0, roll);
+  if (!q || Math.abs(p.x) > 4000 || Math.abs(p.y) > 4000 || Math.abs(q.x) > 4000 || Math.abs(q.y) > 4000) return;
+  if (Math.max(p.x, q.x) < 0 || Math.min(p.x, q.x) > view.width) return;
+  ctx.moveTo(p.x, p.y);
+  ctx.lineTo(q.x, q.y);
+}
+
 /** Ground circle around the player, sampled only where the camera can see it. */
 function groundRing(ctx, game, view, basis, d, { from = -Math.PI, to = Math.PI, step = 4 } = {}) {
   const lo = Math.max(from, game.yaw - 75 * DEG);
@@ -137,20 +149,6 @@ const STARS = Array.from({ length: 40 }, (_, i) => [
   ((i * 137.5) % 360) * DEG - Math.PI,
   (6 + ((i * 53) % 34)) * DEG,
 ]);
-
-// Skyline ring all the way around the plaza: azimuth, distance, width, height.
-const BUILDINGS = Array.from({ length: 52 }, (_, i) => {
-  const a = (i / 52) * Math.PI * 2 - Math.PI + ((i * 7) % 5) * 0.6 * DEG;
-  const far = i % 3 !== 0;
-  return {
-    a,
-    d: far ? 58 + ((i * 11) % 9) : 44 + ((i * 5) % 6),
-    w: (far ? 3.4 : 2.8) + ((i * 13) % 5) * 0.7,
-    h: (far ? 3.5 : 5.5) + ((i * 37) % 11) * (far ? 0.7 : 0.9),
-    far,
-    windows: (i * 31) % 4,
-  };
-});
 
 // Stars: two twinkle groups, one alpha change each (not one per star).
 const STAR_P = [0, 0, 0];
@@ -171,57 +169,76 @@ function drawSky(ctx, game, view, basis) {
   ctx.globalAlpha = base;
 }
 
-// Skyline: every visible building in one path per brightness group.
-const CITY_P = [0, 0, 0];
-function drawCity(ctx, game, view, basis) {
+// Ruined street (lib/ruins.js). Per depth layer: one black fill + one stroke for
+// the walls, one stroke for windows, rebar and debris. Far windows never draw,
+// and at lower quality only the nearest layer keeps its detail.
+const RUIN_XY = [];
+function tracePolyline(ctx, pts, view, basis, roll) {
+  RUIN_XY.length = 0;
+  let minX = Infinity, maxX = -Infinity;
+  for (let i = 0; i < pts.length; i += 1) {
+    const p = project(pts[i], view, basis, 0, roll);
+    if (!p) return;
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    RUIN_XY.push(p.x, p.y);
+  }
+  if (maxX < 0 || minX > view.width) return;
+  ctx.moveTo(RUIN_XY[0], RUIN_XY[1]);
+  for (let i = 2; i < RUIN_XY.length; i += 2) ctx.lineTo(RUIN_XY[i], RUIN_XY[i + 1]);
+}
+
+function drawRuins(ctx, game, view, basis) {
   const roll = rollOf(game);
   const base = ctx.globalAlpha;
-  ctx.strokeStyle = GREEN;
+  // in a big fight the eye is on the monsters: drop the fine background detail
+  let alive = 0;
+  for (const o of game.objects) if (o.alive) alive += 1;
+  const level = alive > 8 ? Math.min(1, QUALITY.indexOf(DETAIL)) : QUALITY.indexOf(DETAIL);
   ctx.lineWidth = 1;
-  for (const far of [true, false]) {
-    ctx.globalAlpha = base * (far ? 0.16 : 0.26);
+  RUINS.layers.forEach((layer, li) => {
+    const seen = layer.items.filter((it) => Math.abs(wrapAngle(it.a - game.yaw)) < 37 * DEG + it.span);
+    if (!seen.length) return;
     ctx.beginPath();
-    for (const b of BUILDINGS) {
-      if (b.far !== far) continue;
-      if (LOW_FX && b.far && b.windows === 1) continue;
-      if (Math.abs(wrapAngle(b.a - game.yaw)) > 60 * DEG) continue;
-      const ca = Math.cos(b.a), sa = Math.sin(b.a);
-      const hw = b.w / 2;
-      const at = (u, y) => { CITY_P[0] = b.d * sa + u * ca; CITY_P[1] = y; CITY_P[2] = b.d * ca - u * sa; return project(CITY_P, view, basis, 0, roll); };
-      const bl = at(-hw, GROUND_Y), tl = at(-hw, b.h), tr = at(hw, b.h), br = at(hw, GROUND_Y);
-      if (!bl || !tl || !tr || !br) continue;
-      ctx.moveTo(bl.x, bl.y); ctx.lineTo(tl.x, tl.y); ctx.lineTo(tr.x, tr.y); ctx.lineTo(br.x, br.y);
-      if (!far && !LOW_FX) b.__win = [tl, tr, bl]; else b.__win = null;
+    for (const it of seen) for (const w of it.walls) tracePolyline(ctx, w, view, basis, roll);
+    ctx.globalAlpha = base;
+    ctx.fillStyle = '#000000';
+    ctx.fill();
+    ctx.strokeStyle = GREEN;
+    ctx.globalAlpha = base * layer.wall;
+    ctx.stroke();
+    if (!layer.detail || level < (li === 1 ? 2 : 1)) return;
+    ctx.globalAlpha = base * layer.detail;
+    ctx.beginPath();
+    for (const it of seen) for (const w of it.detail) tracePolyline(ctx, w, view, basis, roll);
+    ctx.stroke();
+  });
+  // smoke drifting up from the wreckage
+  if (level > 1) {
+    ctx.globalAlpha = base * 0.16;
+    ctx.beginPath();
+    for (const [a, d, y0, ph] of SMOKE) {
+      if (Math.abs(wrapAngle(a - game.yaw)) > 45 * DEG) continue;
+      for (const side of [-1, 1]) {
+        const pts = [];
+        for (let i = 0; i < 6; i += 1) {
+          const u = side * (0.4 + i * 0.28) + Math.sin(game.t * 0.5 + ph + i * 0.9) * 0.14 * i + i * 0.35;
+          pts.push([d * Math.sin(a) + u * Math.cos(a), y0 + i * 1.7, d * Math.cos(a) - u * Math.sin(a)]);
+        }
+        tracePolyline(ctx, pts, view, basis, roll);
+      }
     }
     ctx.stroke();
   }
-  if (!LOW_FX) {
-    // a column of window lights reads as "city" without adding clutter
-    ctx.globalAlpha = base * 0.18;
-    ctx.fillStyle = GREEN;
-    for (const b of BUILDINGS) {
-      if (!b.__win) continue;
-      const [tl, tr, bl] = b.__win;
-      for (let r = 1; r <= 3; r += 1) {
-        if ((r + b.windows) % 2) continue;
-        const k = r / 4.2;
-        ctx.fillRect(Math.round(tl.x + (tr.x - tl.x) * 0.5), Math.round(bl.y + (tl.y - bl.y) * k), 2, 1);
-      }
-      b.__win = null;
-    }
-  }
+  ctx.globalAlpha = base * 0.3;
+  ctx.beginPath();
+  for (const pts of RUINS.road) tracePolyline(ctx, pts, view, basis, roll);
+  ctx.stroke();
   ctx.globalAlpha = base;
 }
 
 function drawGround(ctx, game, view, basis) {
   const roll = rollOf(game);
-  // horizon ring: one clean line all the way round
-  withAlpha(ctx, 0.42, () => {
-    ctx.strokeStyle = GREEN;
-    ctx.lineWidth = 1;
-    groundRing(ctx, game, view, basis, 90, { step: 8 });
-  });
-
   // playable arc: distance rings + spokes, only inside the front arc
   withAlpha(ctx, 0.22, () => {
     ctx.strokeStyle = GREEN;
@@ -237,9 +254,11 @@ function drawGround(ctx, game, view, basis) {
   withAlpha(ctx, game.pulseReady ? 0.55 + 0.2 * Math.sin(game.t * 6) : 0.24, () => {
     ctx.strokeStyle = GREEN;
     ctx.lineWidth = 1;
+    ctx.beginPath();
     for (let a = -ARC_MAX - 10 * DEG; a < ARC_MAX + 10 * DEG; a += 4 * DEG) {
-      worldPath(ctx, [polar(a, PULSE_R, GROUND_Y), polar(a + 2 * DEG, PULSE_R, GROUND_Y)], view, basis, roll);
+      worldSeg(ctx, polar(a, PULSE_R, GROUND_Y), polar(a + 2 * DEG, PULSE_R, GROUND_Y), view, basis, roll);
     }
+    ctx.stroke();
   });
 
   // the defence ring right around the player
@@ -258,9 +277,9 @@ function drawGround(ctx, game, view, basis) {
       ctx.lineWidth = 1.2;
       worldPath(ctx, [polar(a, 6, GROUND_Y), polar(a, 14, GROUND_Y), polar(a, 32, GROUND_Y)], view, basis, roll);
       ctx.lineWidth = 1;
-      for (const d of [8, 13, 19, 26]) {
-        worldPath(ctx, [polar(a, d, GROUND_Y), polar(a, d, GROUND_Y + 0.7)], view, basis, roll);
-      }
+      ctx.beginPath();
+      for (const d of [8, 13, 19, 26]) worldSeg(ctx, polar(a, d, GROUND_Y), polar(a, d, GROUND_Y + 0.7), view, basis, roll);
+      ctx.stroke();
     });
   }
 }
@@ -277,9 +296,14 @@ function drawHealth(ctx, x, y, width, ratio) {
 function strokeSegs(ctx, segs, dx = 0, dy = 0) {
   if (!segs.length) return;
   ctx.beginPath();
-  for (const s of segs) {
-    ctx.moveTo(s.A.x + dx, s.A.y + dy);
-    ctx.lineTo(s.B.x + dx, s.B.y + dy);
+  let at = null; // where the pen is: connected segments need no moveTo
+  for (let i = 0; i < segs.length; i += 1) {
+    const { A, B } = segs[i];
+    if (at === A) { ctx.lineTo(B.x + dx, B.y + dy); at = B; continue; }
+    if (at === B) { ctx.lineTo(A.x + dx, A.y + dy); at = A; continue; }
+    ctx.moveTo(A.x + dx, A.y + dy);
+    ctx.lineTo(B.x + dx, B.y + dy);
+    at = B;
   }
   ctx.stroke();
 }
@@ -294,13 +318,13 @@ const easeOut = (k) => 1 - (1 - k) * (1 - k);
 // Level of detail. tier 0: full hologram (nearest few only), tier 1: outline +
 // accents + core, tier 2: silhouette + core. Keeps a busy wave cheap on the
 // glasses' CPU while the closest, most important monsters keep every layer.
-export const FULL_DETAIL_MAX = 4;
-export const FULL_DETAIL_D = 11;
-export const OUTLINE_D = 20;
+export const FULL_DETAIL_MAX = 3;
+export const FULL_DETAIL_D = 10;
+export const OUTLINE_D = 16;
 // opts.quality (set by the page from measured frame cost): 2 high, 1 medium, 0 low
 const QUALITY = [
   { full: 1, fullD: 8, outlineD: 12 },
-  { full: 2, fullD: 10, outlineD: 16 },
+  { full: 2, fullD: 9, outlineD: 14 },
   { full: FULL_DETAIL_MAX, fullD: FULL_DETAIL_D, outlineD: OUTLINE_D },
 ];
 let DETAIL = QUALITY[2];
@@ -308,6 +332,8 @@ const SCREEN = [];      // reused per monster: projected vertices
 const FRONT = [];       // reused segment lists
 const BACK = [];
 const EXTRA = [];
+const SEG_POOL = [];    // reused {A, B} pairs, so a busy wave makes no garbage
+const seg = (k, A, B) => { const s = SEG_POOL[k] || (SEG_POOL[k] = { A: null, B: null }); s.A = A; s.B = B; return s; };
 
 function collectSegs(out, list, screen, burst, cx, cy, dead) {
   out.length = 0;
@@ -317,7 +343,7 @@ function collectSegs(out, list, screen, burst, cx, cy, dead) {
     if (burst) {
       const ox = ((A.x + B.x) / 2 - cx) * burst, oy = ((A.y + B.y) / 2 - cy) * burst + 18 * dead * dead;
       out.push({ A: { x: A.x + ox, y: A.y + oy, z: A.z }, B: { x: B.x + ox, y: B.y + oy, z: B.z } });
-    } else out.push({ A, B });
+    } else out.push(seg(out.length, A, B));
   }
   return out;
 }
@@ -862,7 +888,7 @@ function drawHud(ctx, game, view, basis) {
   drawTextCentered(ctx, `第 ${game.level} 波 · ${formatTime(game.timeAlive)}`, width / 2, 14, 11, GREEN, 0.55);
   drawXpBar(ctx, game, width / 2, 30);
   if (game.timeAlive < 7 && !game.choosing) {
-    drawTextCentered(ctx, '双击镜腿：暂停 · 前后滑动：校准正前方', width / 2, 106, 11, GREEN, 0.55 * clamp((7 - game.timeAlive) / 2, 0, 1));
+    drawTextCentered(ctx, '双击镜腿：暂停 · 前后滑动：' + (MANUAL ? '切换目标' : '校准正前方'), width / 2, 106, 11, GREEN, 0.55 * clamp((7 - game.timeAlive) / 2, 0, 1));
   }
 
   // pulse gauge bottom-left
@@ -922,11 +948,6 @@ function drawOverlay(ctx, game, view, opts) {
     drawTextCentered(ctx, text, width / 2 + 1, y, size, GREEN, alpha * 0.22);
     drawTextCentered(ctx, text, width / 2, y, size, GREEN, alpha);
   };
-  const bullet = (text, y) => {
-    drawText(ctx, '·', width / 2 - 108, y, 15, GREEN, 0.8);
-    drawText(ctx, text, width / 2 - 96, y, 14, GREEN, 0.9);
-  };
-
   if (opts.paused) return; // the pause menu (drawOptionMenu) covers it
   if (opts.calibrating) {
     glowText('校准中', 136, 26);
@@ -937,19 +958,6 @@ function drawOverlay(ctx, game, view, opts) {
   }
   if (game.phase === 'ready') {
     if (opts.tutorial) { drawTutorial(ctx, opts.tutorial, view); return; }
-    drawTextCentered(ctx, '乐奇眼镜 · 3DoF', width / 2, 38, 11, GREEN, 0.45);
-    glowText(GAME_NAME, 92, 36);
-    rule(120, 240);
-    drawTextCentered(ctx, GAME_TAGLINE, width / 2, 138, 14, GREEN, 0.65);
-    if (game.best > 0) drawTextCentered(ctx, `最高纪录 ${game.best}`, width / 2, 160, 12, GREEN);
-    if (opts.medalCount) drawTextCentered(ctx, `勋章 ${opts.medalCount.unlocked} / ${opts.medalCount.total}`, width / 2, 176, 11, GREEN, 0.6);
-    bullet('转头瞄准，自动开火', 202);
-    bullet('敌人只从正前方 60° 内逼近', 224);
-    bullet('轻拍镜腿：脉冲清场', 246);
-    const pulse = 0.72 + 0.28 * Math.sin(game.t * 3.4);
-    glowText('轻拍开始', 284, 20, pulse);
-    drawTextCentered(ctx, '前后滑动：排行榜 / 勋章 / 灵敏度', width / 2, 312, 11, GREEN, 0.45);
-    if (opts.status) drawTextCentered(ctx, opts.status, width / 2, 330, 10, GREEN, 0.4);
   } else if (game.phase === 'over') {
     glowText('防线失守', 88, 28);
     rule(114, 220);
@@ -957,7 +965,6 @@ function drawOverlay(ctx, game, view, opts) {
     drawTextCentered(ctx, `最高 ${game.best}`, width / 2, 176, 13, GREEN);
     drawTextCentered(ctx, `坚守 ${formatTime(game.timeAlive)} · 第 ${game.level} 波 · 击杀 ${game.kills} · Lv ${game.xpLevel || 1}`, width / 2, 198, 12, GREEN);
     drawTextCentered(ctx, `最高连击 ${game.comboMax} · 回血 ${game.healsGained} 次 · 脉冲 ${game.pulses} 次`, width / 2, 218, 12, GREEN, 0.75);
-    if (opts.rankText) drawTextCentered(ctx, opts.rankText, width / 2, 240, 12, GREEN);
     if (opts.newMedals && opts.newMedals.length) drawTextCentered(ctx, `新勋章：${opts.newMedals.join('、')}`, width / 2, 258, 13, GREEN);
     if (opts.optionMenu && opts.optionMenu.kind === 'over') {
       drawOptionRow(ctx, game, view, opts.optionMenu, 292);
@@ -1216,42 +1223,7 @@ function drawMedals(ctx, view, medals, sprites = null) {
     drawText(ctx, medal.name, cx + 17, cy - 4, 12, GREEN, on ? 1 : 0.55);
     drawText(ctx, on ? `${tierName[medal.tier]} · ${medal.desc}` : medal.desc, cx + 17, cy + 11, 9, GREEN, on ? 0.55 : 0.3);
   });
-  drawTextCentered(ctx, '轻拍或前后滑动 返回', width / 2, height - 24, 12, GREEN, 0.6);
-}
-
-export function drawLeaderboard(ctx, board, view) {
-  const { width, height } = view;
-  const t = board.time || 0;
-  drawTextCentered(ctx, '排行榜', width / 2, 40, 26, GREEN);
-  drawTextCentered(ctx, `${board.modeLabel || '正面防线'} · 最高分`, width / 2, 62, 12, GREEN, 0.6);
-  drawTextRight(ctx, '名次', 86, 84, 10, GREEN, 0.4);
-  drawText(ctx, '玩家', 96, 84, 10, GREEN, 0.4);
-  drawTextRight(ctx, '分数', width - 78, 84, 10, GREEN, 0.4);
-  drawTextRight(ctx, '坚守', width - 20, 84, 10, GREEN, 0.4);
-  const entries = board.entries || [];
-  if (board.loading) {
-    drawTextCentered(ctx, '加载中…', width / 2, 176, 16, GREEN, 0.6);
-  } else if (!entries.length) {
-    drawTextCentered(ctx, board.error ? '排行榜暂时不可用' : '还没有成绩', width / 2, 168, 16, GREEN, 0.6);
-    if (board.error) drawTextCentered(ctx, String(board.error).slice(0, 24), width / 2, 194, 12, GREEN, 0.4);
-  } else {
-    entries.slice(0, 7).forEach((row, i) => {
-      const y = 108 + i * 26;
-      const self = !!row.self;
-      if (self) withAlpha(ctx, 0.8, () => { ctx.fillStyle = GREEN; ctx.fillRect(64, y - 10, 2, 22); });
-      drawTextRight(ctx, `${row.rank}`, 86, y, 13, GREEN, self ? 1 : 0.6);
-      drawText(ctx, String(row.name || '玩家').slice(0, 10), 96, y, 14, GREEN, self ? 1 : 0.6);
-      drawTextRight(ctx, `${row.score}`, width - 78, y, 14, GREEN, self ? 1 : 0.6);
-      drawTextRight(ctx, formatTime(row.dist ?? 0), width - 20, y, 11, GREEN, 0.4);
-    });
-  }
-  const me = board.me;
-  const footerY = height - 52;
-  if (board.signedIn && me) drawTextCentered(ctx, `我的排名 ${me.rank} / ${me.total} · 最高 ${me.score}`, width / 2, footerY, 13, GREEN);
-  else if (board.signedIn) drawTextCentered(ctx, '本模式暂无我的成绩', width / 2, footerY, 13, GREEN, 0.6);
-  else drawTextCentered(ctx, '未登录 · 轻拍登录 Rokid 账号', width / 2, footerY, 13, GREEN, 0.6 + 0.4 * Math.sin(t * 3));
-  if (board.message) drawTextCentered(ctx, String(board.message).slice(0, 30), width / 2, height - 74, 11, GREEN, 0.4);
-  drawTextCentered(ctx, '轻拍 登录 / 刷新 · 前后滑动 返回', width / 2, height - 24, 12, GREEN, 0.6);
+  drawTextCentered(ctx, '轻拍或前后滑动返回', width / 2, height - 24, 12, GREEN, 0.6);
 }
 
 function ringProgress(ctx, x, y, r, k, color = WHITE, width = 2) {
@@ -1367,189 +1339,27 @@ function drawSensitivity(ctx, game, view, cal) {
 
 // ------------------------------------------------------------------ home ----
 
-const HOME_KINDS = ['drone', 'barrel', 'blocker', 'armor'];
-const HOME_INFO = {
-  drone: ['掠影', '最快的空袭者 · 左右滑翔'],
-  barrel: ['裂变核', '击毁会连锁爆炸 · 越近跳得越快'],
-  blocker: ['盾卫', '两层护盾 · 中弹碎板'],
-  armor: ['巨像', '重甲步行者 · 背鳍就是血量'],
-};
-const HOME_SLOT = 4; // seconds per monster
-
-// Home: a gunfight "loadout" screen in space. A tilted sidebar of weapon-slot
-// menu items on the left, the showcase monster in a sniper scope on the right
-// (aim + tap = practice shot), a calm floor grid behind. Comfort rules: no
-// skyline or rings behind the menu (less glare on the additive display), the
-// scope only moves while aimed at, and no text below 10 px.
-const lerpPt = (a, b, k) => ({ x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k });
-
-function slotPath(ctx, q) {
-  // weapon-slot shape: the quad with its top-left corner cut off
-  const [tl, tr, br, bl] = q.pts;
-  const c1 = lerpPt(tl, tr, 0.07), c2 = lerpPt(tl, bl, 0.42);
-  ctx.beginPath();
-  ctx.moveTo(c1.x, c1.y); ctx.lineTo(tr.x, tr.y); ctx.lineTo(br.x, br.y); ctx.lineTo(bl.x, bl.y); ctx.lineTo(c2.x, c2.y);
-  ctx.closePath();
-}
-
+// Home: a flat, screen-fixed menu. No head tracking and no animation, so it is
+// only redrawn when the highlight moves.
 function drawHome(ctx, game, view, opts) {
   const { width, height } = view;
-  const T = game.t;
-  const basis = game.basis; // the real head: everything here stays put in space
-  const menu = opts.menu || { items: [{ id: 'start', label: '开始游戏', sub: '' }], index: 0, hover: -1, anchor: { yaw: 0, pitch: 0 } };
-  const anchor = menu.anchor || { yaw: 0, pitch: 0 };
-  const base = ctx.globalAlpha;
-  const pulse = 0.7 + 0.3 * Math.sin(T * 5);
-
-  // ---- backdrop: sky + a faint floor grid only (calm, low glare)
-  drawSky(ctx, game, view, basis);
-  const ca = Math.cos(anchor.yaw), sa = Math.sin(anchor.yaw);
-  const W = (u, z) => [u * ca + z * sa, GROUND_Y, -u * sa + z * ca];
-  ctx.strokeStyle = GREEN; ctx.lineWidth = 1;
-  ctx.globalAlpha = base * 0.2;
-  ctx.beginPath();
-  for (let x = -36; x <= 36; x += 4) {
-    const a = project(W(x, 1.2), view, basis, 0, 0), b = project(W(x, 70), view, basis, 0, 0);
-    if (a && b) { ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); }
-  }
-  ctx.stroke();
-  for (let k = 1; k < 16; k += 1) {
-    const z = k * 4;
-    const a = project(W(-40, z), view, basis, 0, 0), b = project(W(40, z), view, basis, 0, 0);
-    if (!a || !b) continue;
-    ctx.globalAlpha = base * clamp(0.34 - z / 120, 0.04, 0.25);
-    line(ctx, a.x, a.y, b.x, b.y);
-  }
-  ctx.globalAlpha = base;
-
-  // ---- right: the showcase monster in a sniper scope
-  const sc = menu.showcase || { index: Math.floor(T / 10), since: Math.floor(T / 10) * 10, shotAt: -1 };
-  const kind = HOME_KINDS[sc.index % HOME_KINDS.length];
-  const tq = panelQuad(anchor, HOME_TARGET, view, basis);
-  if (tq && tq.onScreen) {
-    const R0 = { drone: 0.42, barrel: 0.5, blocker: 0.62, armor: 0.5 };
-    const hp = kind === 'armor' ? 3 : kind === 'blocker' ? 2 : 1;
-    const d = kind === 'armor' ? 10.5 : kind === 'drone' ? 7.5 : 9.5;
-    const yOff = { drone: 0.1, barrel: -0.1, blocker: 0, armor: 0 }[kind];
-    const pos = gazePoint(anchor, HOME_TARGET.dYaw, HOME_TARGET.dPitch, d);
-    const shot = sc.shotAt >= 0;
-    const show = {
-      kind, r: R0[kind], hp, maxHp: hp,
-      x: pos[0], y: pos[1] + yOff, z: pos[2], d: 9,
-      a: anchor.yaw + HOME_TARGET.dYaw + Math.sin(T * 0.9) * 0.5, phase: sc.index * 1.7,
-      alive: !shot, bornAt: sc.since, deadAt: shot ? sc.shotAt : T, flash: shot && T - sc.shotAt < 0.08 ? 1 : 0,
-    };
-    drawWireObject(ctx, game, view, basis, show, 0);
-    // scope: dashed ring (turns only while aimed at) + corner brackets + ticks
-    const cx = tq.cx, cy = tq.cy, R = 60;
-    const hot = !!menu.targetHover;
-    ctx.strokeStyle = hot ? WHITE : GREEN; ctx.lineWidth = hot ? 1.6 : 1.1;
-    ctx.globalAlpha = base * (hot ? 0.95 : 0.45);
-    const spin = hot ? T * 1.2 : 0;
-    ctx.beginPath();
-    for (let k = 0; k < 12; k += 1) {
-      const a0 = spin + (k / 12) * Math.PI * 2;
-      ctx.moveTo(cx + Math.cos(a0) * R, cy + Math.sin(a0) * R);
-      ctx.arc(cx, cy, R, a0, a0 + 0.32);
-    }
-    ctx.stroke();
-    ctx.beginPath();
-    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { ctx.moveTo(cx + dx * (R - 8), cy + dy * (R - 8)); ctx.lineTo(cx + dx * (R + 8), cy + dy * (R + 8)); }
-    const b = hot ? 66 : 70, l = 12;
-    for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
-      ctx.moveTo(cx + sx * b, cy + sy * (b - l)); ctx.lineTo(cx + sx * b, cy + sy * b); ctx.lineTo(cx + sx * (b - l), cy + sy * b);
-    }
-    ctx.stroke();
-    ctx.globalAlpha = base;
-    const [name, trait] = HOME_INFO[kind];
-    const threat = { drone: 1, barrel: 2, blocker: 2, armor: 3 }[kind];
-    drawText(ctx, 'TARGET', cx - b, cy - b - 12, 10, GREEN, 0.6);
-    drawText(ctx, name, cx - b + 50, cy - b - 12, 14, hot ? WHITE : GREEN, 0.95);
-    for (let k = 0; k < 3; k += 1) {
-      ctx.globalAlpha = base * (k < threat ? 0.9 : 0.25); ctx.fillStyle = GREEN;
-      ctx.fillRect(cx + b - 30 + k * 10, cy - b - 17, 7, 10);
-    }
-    ctx.globalAlpha = base;
-    drawText(ctx, `DIST ${d.toFixed(1)}m`, cx - b, cy + b + 12, 10, GREEN, 0.55);
-    drawTextRight(ctx, hot ? '轻拍射击' : trait.split(' · ')[0], cx + b, cy + b + 12, hot ? 12 : 10, hot ? WHITE : GREEN, hot ? pulse : 0.55);
-    if (shot && T - sc.shotAt < 0.25) { ctx.globalAlpha = base * (1 - (T - sc.shotAt) / 0.25); circle(ctx, cx, cy, 10 + (T - sc.shotAt) * 120, null, WHITE, 2); ctx.globalAlpha = base; }
-  }
-  // TOP SHOOTERS under the scope
-  const lbp = project(gazePoint(anchor, HOME_TARGET.dYaw, -19.5 * DEG), view, basis, 0, 0);
-  if (lbp) {
-    const bp = opts.boardPreview || {};
-    const bw = 176, bh = 66, x0 = lbp.x - bw / 2, y0 = lbp.y - bh / 2;
-    ctx.fillStyle = '#000000'; ctx.fillRect(x0, y0, bw, bh);
-    ctx.globalAlpha = base * 0.35; ctx.strokeStyle = GREEN; ctx.lineWidth = 1; rectStroke(ctx, x0, y0, bw, bh); ctx.globalAlpha = base;
-    drawText(ctx, bp.online ? 'TOP SHOOTERS' : 'TOP SHOOTERS · 本机', x0 + 8, y0 + 10, 10, GREEN, 0.6);
-    const rows = (bp.entries || []).slice(0, 3);
-    if (!rows.length) drawText(ctx, '还没有成绩 · 出击上榜', x0 + 8, y0 + 36, 11, GREEN, 0.6);
-    rows.forEach((r, i) => {
-      const y = y0 + 26 + i * 14;
-      drawText(ctx, `${r.rank ?? i + 1}`, x0 + 8, y, 11, i === 0 ? WHITE : GREEN, 0.9);
-      drawText(ctx, String(r.name || '玩家').slice(0, 6), x0 + 24, y, 11, GREEN, 0.8);
-      drawTextRight(ctx, String(r.score ?? 0), x0 + bw - 8, y, 11, GREEN, 0.9);
-    });
-  }
-
-  // ---- left: tilted loadout sidebar
-  const hp0 = project(gazePoint(anchor, SIDEBAR_YAW, 19.5 * DEG), view, basis, 0, 0);
-  if (hp0) {
-    drawText(ctx, GAME_NAME, hp0.x - 82, hp0.y, 24, GREEN, 0.22);
-    drawText(ctx, GAME_NAME, hp0.x - 80, hp0.y, 24, GREEN, 1);
-    drawText(ctx, 'LOADOUT // 作战菜单', hp0.x - 79, hp0.y + 20, 10, GREEN, 0.55);
-  }
-  const layout = menu.items.map((it) => HOME_LAYOUT[it.id] || HOME_LAYOUT.start);
-  const quads = layoutPanels(layout, anchor, view, basis);
+  const menu = opts.menu || { items: [{ id: 'start', label: '开始游戏', sub: '' }], index: 0 };
+  drawTextCentered(ctx, GAME_NAME, width / 2, 76, 34, GREEN);
+  drawTextCentered(ctx, game.best > 0 ? `最高纪录 ${game.best}` : GAME_TAGLINE, width / 2, 110, 13, GREEN, 0.6);
+  const w = 220, h = 38, gap = 12, x = (width - w) / 2, top = 146;
   menu.items.forEach((item, i) => {
-    const q = quads[i];
-    if (!q || !q.onScreen) return;
     const on = i === menu.index;
-    const [tl, tr, br, bl] = q.pts;
-    // body
-    slotPath(ctx, q); ctx.fillStyle = '#000000'; ctx.fill();
-    ctx.globalAlpha = base * (on ? 0.12 : 0.04); slotPath(ctx, q); ctx.fillStyle = GREEN; ctx.fill();
-    ctx.globalAlpha = base * (on ? 1 : 0.45); slotPath(ctx, q); ctx.strokeStyle = on ? WHITE : GREEN; ctx.lineWidth = on ? 1.6 : 1; ctx.stroke();
-    ctx.globalAlpha = base;
-    // magazine round on the left: lit for the selected slot
-    const ml = lerpPt(tl, bl, 0.5);
-    ctx.globalAlpha = base * (on ? 1 : 0.4);
-    if (on) { ctx.fillStyle = WHITE; ctx.fillRect(ml.x - 15, ml.y - 5, 7, 10); ctx.beginPath(); ctx.moveTo(ml.x - 15, ml.y - 5); ctx.lineTo(ml.x - 11.5, ml.y - 9); ctx.lineTo(ml.x - 8, ml.y - 5); ctx.closePath(); ctx.fill(); }
-    else { ctx.strokeStyle = GREEN; ctx.lineWidth = 1; rectStroke(ctx, ml.x - 15, ml.y - 5, 7, 10); }
-    ctx.globalAlpha = base;
-    // text: number, label, sub on the right
-    const left = lerpPt(tl, bl, 0.5), right = lerpPt(tr, br, 0.5);
-    const at = (f) => lerpPt(left, right, f);
-    const num = at(0.07), lab = at(0.2), sub = at(0.95);
-    drawText(ctx, String(i + 1).padStart(2, '0'), num.x, num.y, 10, on ? WHITE : GREEN, on ? 0.9 : 0.45);
+    const y = top + i * (h + gap), cy = y + h / 2;
     if (on) {
-      const sl = (T * 30) % 8;
-      ctx.globalAlpha = base * pulse; ctx.strokeStyle = WHITE; ctx.lineWidth = 1.6;
-      ctx.beginPath(); ctx.moveTo(lab.x - 3 + sl * 0.2, lab.y - 4); ctx.lineTo(lab.x + 1 + sl * 0.2, lab.y); ctx.lineTo(lab.x - 3 + sl * 0.2, lab.y + 4); ctx.stroke();
-      ctx.globalAlpha = base;
+      withAlpha(ctx, 0.12, () => { ctx.fillStyle = GREEN; ctx.fillRect(x, y, w, h); });
+      ctx.strokeStyle = WHITE; ctx.lineWidth = 1.5; rectStroke(ctx, x, y, w, h);
     }
-    drawText(ctx, item.label, lab.x + 8, lab.y, on ? 15 : 14, on ? WHITE : GREEN, on ? 1 : 0.75);
-    if (item.sub) drawTextRight(ctx, String(item.sub).slice(0, 5), sub.x, sub.y, 11, GREEN, on ? 0.9 : 0.5);
+    if (item.sub) {
+      drawText(ctx, item.label, x + 20, cy, 17, on ? WHITE : GREEN, on ? 1 : 0.65);
+      drawTextRight(ctx, item.sub, x + w - 20, cy, 12, GREEN, on ? 0.9 : 0.5);
+    } else drawTextCentered(ctx, item.label, width / 2, cy, 17, on ? WHITE : GREEN, on ? 1 : 0.65);
   });
-  if (!anyPanelOnScreen(quads)) drawMenuArrow(ctx, game, view, { yaw: anchor.yaw + SIDEBAR_YAW, pitch: anchor.pitch }, '菜单在这边 · 滑动召回');
-
-  // ---- screen-locked top bar + hints
-  ctx.globalAlpha = base * 0.35; ctx.strokeStyle = GREEN; ctx.lineWidth = 1;
-  line(ctx, 10, 30, width - 10, 30);
-  ctx.globalAlpha = base;
-  if (game.best > 0) {
-    drawText(ctx, 'HI', 12, 15, 10, GREEN, 0.55);
-    drawPixelText(ctx, String(game.best).padStart(5, '0'), 28, 9, 2, GREEN);
-  }
-  const acc = opts.account || {};
-  const ax = width - 148, ay = 15;
-  circle(ctx, ax + 8, ay, 7, null, acc.signedIn ? GREEN : GREEN_DIM, 1.2);
-  if (acc.signedIn) drawTextCentered(ctx, String(acc.name || '玩').slice(0, 1), ax + 8, ay, 10, WHITE, 0.95);
-  drawText(ctx, acc.loading ? '登录中…' : acc.signedIn ? `${String(acc.name).slice(0, 8)} · ${acc.provider === 'rokid' ? 'ROKID' : 'LOCAL'}` : '未登录 · GUEST', ax + 20, ay, 10, GREEN, acc.signedIn ? 0.9 : 0.55);
-  if (acc.message) drawTextCentered(ctx, String(acc.message).slice(0, 26), width / 2, height - 32, 10, GREEN, 0.6);
-  drawMenuReticle(ctx, game, view, menu.hover >= 0 || !!menu.targetHover);
-  const hint = menu.hover >= 0 || menu.targetHover ? '轻拍确认 · 瞄准怪物轻拍 = 试射' : '直接轻拍 = 开始游戏 · 准星对准选项再轻拍';
-  drawTextCentered(ctx, hint, width / 2, height - 12, 11, GREEN, 0.55);
+  drawTextCentered(ctx, '前后滑动选择 · 轻拍确认', width / 2, height - 24, 12, GREEN, 0.5);
 }
 
 // -------------------------------------------------------------------- api ----
@@ -1560,6 +1370,7 @@ export function draw(ctx, game, options = {}) {
   const basis = cameraBasis(game.yaw, game.pitch);
   const style = opts.style || RENDER_STYLE;
   LOW_FX = !!opts.lowFx;
+  MANUAL = !!opts.manual;
   DETAIL = QUALITY[opts.quality === 0 || opts.quality === 1 ? opts.quality : 2];
   // behind the level-up cards or the pause menu the frozen world is dimmed:
   // draw it at the lowest detail
@@ -1571,11 +1382,10 @@ export function draw(ctx, game, options = {}) {
 
   const world = () => {
     drawSky(ctx, game, view, basis);
-    drawCity(ctx, game, view, basis);
+    drawRuins(ctx, game, view, basis);
     drawGround(ctx, game, view, basis);
   };
   // text-heavy screens sit on a plain star field: readable, and cheap to draw
-  if (opts.board) { drawSky(ctx, game, view, basis); drawLeaderboard(ctx, { ...opts.board, time: game.t }, view); return; }
   if (opts.medals) { drawSky(ctx, game, view, basis); drawMedals(ctx, view, opts.medals, opts.sprites || null); return; }
   if (opts.sensitivity) { drawSky(ctx, game, view, basis); drawSensitivity(ctx, game, view, opts.sensitivity); return; }
   if (game.phase === 'ready' && !opts.tutorial && !opts.calibrating && !opts.overlayOnly) { drawHome(ctx, game, view, opts); return; }
@@ -1589,7 +1399,7 @@ export function draw(ctx, game, options = {}) {
       drawEnemies(ctx, game, view, basis, showHud && lock ? lock.object.id : null, style, opts.sprites || null);
       drawEffects(ctx, game, view, basis);
     }
-    if (showHud && game.phase === 'playing' && !opts.paused) {
+    if (showHud && game.phase === 'playing' && !opts.paused && !opts.calibrating) {
       drawReticle(ctx, game, view, lock);
       drawHud(ctx, game, view, basis);
     }

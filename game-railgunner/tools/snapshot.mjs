@@ -22,56 +22,14 @@ const settle = (look, frames = 4) => {
 
 if (scene === 'title' || scene === 'home' || scene === 'home-first') {
   game.phase = 'ready';
-  opts.medalCount = { unlocked: 5, total: 12 };
-  game.t = Number(process.env.T ?? 13.2); // which monster is on show (4 s each)
-  const items = (signed) => [
-    { id: 'start', label: '开始游戏', sub: signed ? '' : '先测灵敏度' },
-    { id: 'board', label: '排行榜', sub: signed ? '第 4 名' : '' },
-    { id: 'account', label: signed ? '账号' : '登录', sub: signed ? '小迅' : 'Rokid' },
-    { id: 'medals', label: '勋章', sub: '5 / 12' },
-    { id: 'sens', label: '灵敏度', sub: '1.32×' },
-  ];
-  if (scene === 'home-first') {
-    opts.firstRun = true; game.best = 0;
-    // looking at the login slot on the sidebar
-    game.update(0, { look: { yaw: -15 * DEG, pitch: 0, roll: 0 } });
-    opts.menu = { items: items(false), index: 2, hover: 2, anchor: { yaw: 0, pitch: 0 }, showcase: { index: 0, since: game.t - 2, shotAt: -1 } };
-    opts.account = { signedIn: false, name: '', provider: 'guest', message: '' };
-    opts.boardPreview = { entries: [], online: false };
-  } else {
-    opts.sens = { yaw: 1.32, pitch: 1.16 };
-    // looking straight ahead between the sidebar and the scope; Start highlighted
-    const lookYaw = Number(process.env.LOOK_YAW ?? 0) * DEG, lookPitch = Number(process.env.LOOK_PITCH ?? 0) * DEG;
-    game.update(0, { look: { yaw: lookYaw, pitch: lookPitch, roll: 0 } });
-    opts.menu = { items: items(true), index: Number(process.env.MENU ?? 0), hover: -1, anchor: { yaw: 0, pitch: 0 },
-      targetHover: !!process.env.ON_TARGET, showcase: { index: Number(process.env.SHOW ?? 3), since: game.t - 2, shotAt: -1 } };
-    opts.account = { signedIn: true, name: '小迅', provider: 'rokid', message: '' };
-    opts.boardPreview = {
-      online: true,
-      entries: [
-        { rank: 1, name: '星火', score: 48210 },
-        { rank: 2, name: 'Echo', score: 41775 },
-        { rank: 3, name: '北岸', score: 36920 },
-      ],
-      me: { rank: 4, score: 29115, total: 37 },
-    };
-  }
-} else if (scene === 'board') {
-  game.phase = 'ready';
-  game.t = 2;
-  opts.board = {
-    modeLabel: '正面防线', online: true, signedIn: true, loading: false,
-    entries: [
-      { rank: 1, name: '星火', score: 48210, dist: 402 },
-      { rank: 2, name: 'Echo', score: 41775, dist: 371 },
-      { rank: 3, name: '北岸', score: 36920, dist: 355 },
-      { rank: 4, name: '小迅', score: 29115, dist: 339, self: true },
-      { rank: 5, name: '青柚', score: 25480, dist: 301 },
-      { rank: 6, name: 'K-07', score: 19960, dist: 262 },
-      { rank: 7, name: '白鹭', score: 15230, dist: 218 },
+  if (scene === 'home-first') game.best = 0;
+  opts.menu = {
+    items: [
+      { id: 'start', label: '开始游戏', sub: '' },
+      { id: 'medals', label: '勋章', sub: '5 / 12' },
+      { id: 'sens', label: '灵敏度', sub: '1.32×' },
     ],
-    me: { rank: 4, total: 37, score: 29115 },
-    message: '已登录 · 小迅',
+    index: Number(process.env.MENU ?? 0),
   };
 } else if (scene.startsWith('sens')) {
   game.phase = 'ready';
@@ -164,7 +122,6 @@ if (scene === 'title' || scene === 'home' || scene === 'home-first') {
     game.healsGained = 2;
     game.pulses = 3;
     game.phase = 'over';
-    opts.rankText = '本地成绩 · 登录后上榜';
     opts.newMedals = ['清道夫', '脉冲守卫'];
     if (process.env.MENU_OPEN) opts.optionMenu = { kind: 'over', items: [{ id: 'continue', label: '再来一局' }, { id: 'home', label: '返回主页' }], index: 0 };
   }

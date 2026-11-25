@@ -22,12 +22,14 @@
 //     (the ×2 + the second axis) are dropped for SWIPE_LOCK_MS.
 //  5. Enter on its own (outside a lock) is a tap right away.
 //  6. Hosts may send keydown and keyup: when downs are seen for a code, its
-//     ups don't count again.
+//     ups don't count again (a down pairs with an up for DOWN_PAIR_MS only, so a
+//     host that later sends only keyup still works).
 
 export const TAP_DEFER_MS = 260;
 export const DOUBLE_TAP_MS = 220;
 export const TAP_LOCK_MS = 900;
 export const SWIPE_LOCK_MS = 320;
+export const DOWN_PAIR_MS = 1500;
 export const BACK_AFTER_DOUBLE_MS = 1500;
 
 /** Forward swipe = next (+1), backward = previous (−1). Both codes of one swipe agree. */
@@ -46,7 +48,7 @@ export function createTempleInput({
     tapLockUntil: 0,
     swipeLockUntil: 0,
     lastDoubleAt: -Infinity,
-    seenDown: {},      // code -> true once a keydown has been seen
+    seenDown: {},      // code -> time of its last keydown
   };
   const note = (msg) => { if (log) log(msg); };
 
@@ -68,8 +70,9 @@ export function createTempleInput({
   function handle(code, phase = 'up') {
     if (!code) return false;
     const t = now();
-    if (phase === 'down') st.seenDown[code] = true;
-    const countThis = phase === 'down' || !st.seenDown[code];
+    const downAt = st.seenDown[code];
+    if (phase === 'down') st.seenDown[code] = t;
+    const countThis = phase === 'down' || downAt === undefined || t - downAt > DOWN_PAIR_MS;
 
     // ---- swipe
     if (STEP[code] !== undefined) {

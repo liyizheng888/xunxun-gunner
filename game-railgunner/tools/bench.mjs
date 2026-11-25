@@ -75,8 +75,8 @@ run('play fullFx', busyGame, { lowFx: false });
 {
   const g = createGame({ seed: 1 });
   const ctx = countingCtx();
-  const items = ['start', 'board', 'account', 'medals', 'sens'].map((id) => ({ id, label: id, sub: '' }));
-  const opts = { lowFx: true, medalCount: { unlocked: 3, total: 12 }, menu: { items, index: 0, hover: 0, anchor: { yaw: 0, pitch: 0 } }, boardPreview: { entries: [{ rank: 1, name: 'A', score: 1 }] } };
+  const items = ['start', 'medals', 'sens'].map((id) => ({ id, label: id, sub: '' }));
+  const opts = { lowFx: true, medalCount: { unlocked: 3, total: 12 }, menu: { items, index: 0 } };
   for (let i = 0; i < 60; i += 1) { g.update(1 / 30, {}); draw(ctx, g, opts); }
   for (const k of Object.keys(ctx.counts)) delete ctx.counts[k];
   const times = [];

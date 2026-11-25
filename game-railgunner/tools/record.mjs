@@ -284,7 +284,7 @@ const medalNames = fresh.map((m) => m.name);
 if (medalIds.length) audioEvent('medal');
 for (let i = 0; i < Math.round(OVER_SECONDS * FPS); i += 1) {
   game.update(DT, { look: { yaw: 0, pitch: 0, roll: 0 } });
-  recordFrame({ rankText: '本地成绩 · 登录后上榜', newMedals: medalNames.slice(0, 3) });
+  recordFrame({ newMedals: medalNames.slice(0, 3) });
 }
 
 // ---- 5) medal wall

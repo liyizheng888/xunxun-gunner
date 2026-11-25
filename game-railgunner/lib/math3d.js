@@ -34,6 +34,9 @@ export function cameraBasis(yaw, pitch, out = { forward: [0, 0, 0], right: [0, 0
   return out;
 }
 
+// every vertex of a frame shares one roll: work out its sin/cos once
+let lastRoll = 0, lastCos = 1, lastSin = 0;
+
 /**
  * Project a world point. `lean` shifts the world laterally (the player sways
  * left/right by tilting their head); `roll` rotates the screen plane.
@@ -46,7 +49,8 @@ export function project(point, view, basis, lean = 0, roll = 0) {
   const cy = dx * up[0] + dy * up[1] + dz * up[2];
   const cz = dx * forward[0] + dy * forward[1] + dz * forward[2];
   if (cz < NEAR) return null;
-  const cr = Math.cos(roll), sr = Math.sin(roll);
+  if (roll !== lastRoll) { lastRoll = roll; lastCos = Math.cos(roll); lastSin = Math.sin(roll); }
+  const cr = lastCos, sr = lastSin;
   const rx = cx * cr + cy * sr;
   const ry = -cx * sr + cy * cr;
   const scale = view.focal / cz;

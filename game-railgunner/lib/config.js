@@ -11,12 +11,6 @@ export const RENDER_STYLE = 'wire';
 // Medal artwork is used either way.
 export const ENEMY_SPRITES = false;
 
-// Leaderboard server (your own backend, see server/leaderboard.mjs).
-// Leave empty for offline/local-only mode. Must be HTTPS on device.
-export const LEADERBOARD_ENDPOINT = 'https://xunxun-api.modverify.cn';
 // TTS callouts stay off: the game is played without voice, and speech can
 // steal audio focus on the glasses.
 export const VOICE_CALLOUTS = false;
-// Scores are ranked per mode. The front-line (±30°) mode gets its own board.
-export const GAME_MODE = 'front60';
-export const MODE_LABEL = '正面防线';

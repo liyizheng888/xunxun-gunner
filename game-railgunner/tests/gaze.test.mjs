@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createGame, DEG, VIEW } from '../lib/game-core.js';
 import { cameraBasis } from '../lib/math3d.js';
-import { CARD_LAYOUT, HOME_LAYOUT, HOME_TARGET, layoutOnScreen, pickUnderCrosshair, layoutPanels, panelQuad, pickPanel, crosshairInQuad, anyPanelOnScreen } from '../lib/gaze.js';
+import { CARD_LAYOUT, layoutOnScreen, pickUnderCrosshair } from '../lib/gaze.js';
 
 const basisAt = (yaw, pitch = 0) => cameraBasis(yaw, pitch);
 
@@ -25,31 +25,6 @@ test('cards stay put in space: they follow the anchor, not the head', () => {
   const r = layoutOnScreen(CARD_LAYOUT, anchor, VIEW, basisAt(0));
   assert.ok(r[1].cx > VIEW.cx + 100, 'middle card is off to the right when looking straight');
   assert.equal(pickUnderCrosshair(layoutOnScreen(CARD_LAYOUT, anchor, VIEW, basisAt(30 * DEG)), VIEW), 1);
-});
-
-test('home sidebar: every slot can be aimed at within comfortable reach, slots never overlap, the target is separate', () => {
-  const ids = Object.keys(HOME_LAYOUT);
-  const items = ids.map((id) => HOME_LAYOUT[id]);
-  const anchor = { yaw: 0, pitch: 0 };
-  ids.forEach((id, i) => {
-    const t = HOME_LAYOUT[id];
-    assert.ok(Math.abs(t.dYaw) <= 22 * DEG && Math.abs(t.dPitch) <= 12 * DEG + 1e-9, `${id} within comfortable reach`);
-    assert.equal(pickPanel(layoutPanels(items, anchor, VIEW, basisAt(t.dYaw, t.dPitch)), VIEW), i, `${id} picked when aimed at`);
-  });
-  const quads = layoutPanels(items, anchor, VIEW, basisAt(0));
-  assert.ok(quads.every((q) => q.onScreen), 'the whole sidebar is visible looking straight ahead');
-  for (let i = 1; i < quads.length; i += 1) {
-    // compare each side on its own (the tilted slots fan out)
-    assert.ok(quads[i].pts[0].y > quads[i - 1].pts[3].y, `slot ${i} below slot ${i - 1} on the left`);
-    assert.ok(quads[i].pts[1].y > quads[i - 1].pts[2].y, `slot ${i} below slot ${i - 1} on the right`);
-  }
-  // tilted toward the centre: the outer (left) edge is shorter than the inner edge
-  const q = quads[2];
-  assert.ok(q.pts[3].y - q.pts[0].y < q.pts[2].y - q.pts[1].y);
-  const tq = panelQuad(anchor, HOME_TARGET, VIEW, basisAt(HOME_TARGET.dYaw, HOME_TARGET.dPitch));
-  assert.ok(crosshairInQuad(tq, VIEW), 'aiming at the monster hits the target');
-  assert.equal(pickPanel(layoutPanels(items, anchor, VIEW, basisAt(HOME_TARGET.dYaw, HOME_TARGET.dPitch)), VIEW), -1, 'and no menu slot');
-  assert.equal(anyPanelOnScreen(layoutPanels(items, anchor, VIEW, basisAt(90 * DEG))), false, 'looking far away: menu out of view');
 });
 
 test('level-up: the cards open around where you look, and aiming changes the highlight', () => {

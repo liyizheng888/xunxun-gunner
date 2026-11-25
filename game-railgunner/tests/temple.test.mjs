@@ -141,3 +141,11 @@ test('hosts that only send keyup still work', () => {
   r.advance(TAP_DEFER_MS + 5);
   assert.deepEqual(r.out, ['next', 'tap']);
 });
+
+test('a host that sent keydown once and then only keyups is still heard', () => {
+  const r = rig();
+  r.press('Enter');
+  r.advance(3000);
+  r.gate.handle('Enter', 'up');
+  assert.deepEqual(r.out, ['tap', 'tap']);
+});

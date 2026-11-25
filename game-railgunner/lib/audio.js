@@ -11,6 +11,7 @@ export function createSfx() {
   let master = null;
   let muted = false;
   let lastShot = 0;
+  const noiseBuffers = new Map(); // length -> buffer: filling one per kill caused hitches
 
   // --- background music state -------------------------------------------
   let musicOn = false;
@@ -105,9 +106,13 @@ export function createSfx() {
     if (!c || !master) return;
     const t0 = c.currentTime + delay;
     const frames = Math.max(1, Math.floor(c.sampleRate * dur));
-    const buffer = c.createBuffer(1, frames, c.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < frames; i += 1) data[i] = Math.random() * 2 - 1;
+    let buffer = noiseBuffers.get(frames);
+    if (!buffer) {
+      buffer = c.createBuffer(1, frames, c.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < frames; i += 1) data[i] = Math.random() * 2 - 1;
+      noiseBuffers.set(frames, buffer);
+    }
     const src = c.createBufferSource();
     src.buffer = buffer;
     const filter = c.createBiquadFilter();

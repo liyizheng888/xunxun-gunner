@@ -5,15 +5,13 @@ import wx from 'wx';
 import { createGame } from './game-core.js';
 import { draw } from './render.js';
 import { createTempleInput } from './temple.js';
-import { FOLLOW_AFTER, FOLLOW_PITCH, FOLLOW_YAW, HOME_LAYOUT, HOME_TARGET, anyPanelOnScreen, crosshairInQuad, layoutPanels, panelQuad, pickPanel } from './gaze.js';
+import { lookAt, wrapAngle } from './math3d.js';
 import { isValidQuaternion, relativePose } from './pose.js';
-import { createAuth } from './auth.js';
-import { createLeaderboard } from './leaderboard.js';
 import { createSfx } from './audio.js';
 import { createTutorial } from './tutorial.js';
 import { DEFAULT_SENS, createSensitivity } from './sensitivity.js';
 import { MEDALS, emptyLifetime, evaluate, medalSummary, mergeLifetime } from './achievements.js';
-import { GAME_MODE, LEADERBOARD_ENDPOINT, MODE_LABEL, VOICE_CALLOUTS } from './config.js';
+import { VOICE_CALLOUTS } from './config.js';
 
 function makeStorage() {
   try {
@@ -32,18 +30,32 @@ function makeStorage() {
 
 // Frame pacing. With requestAnimationFrame (AIUI runtime 0.14+) the game aims
 // for 60 fps and drops to a steady 30 fps when a frame costs too much; without
-// it, a 30 fps timer. Static screens (leaderboard, medals) only redraw when
+// it, a 30 fps timer. Static screens (home, medals, pause) only redraw when
 // something changed.
 export const FRAME_FAST_MS = 1000 / 60;
 export const FRAME_SLOW_MS = 1000 / 30;
 const SLOW_IF_AVG_MS = 9;   // average JS time per frame above this -> 30 fps
 const FAST_IF_AVG_MS = 4.5; // ...and below this for 4 s -> back to 60 fps
-const STATIC_MS = 250;      // idle redraw rate for static screens
+const STATIC_MS = 1000;     // idle keep-alive redraw for static screens
+const HOST_SLOW_MS = 22;    // host frames arrive slower than this -> a steady 30 fps
+const RETRY_FAST_MS = 15000; // ...and wait this long before trying 60 fps again
+const SETTLE_MS = 500;      // the head must face forward this long before it is zeroed
+const POSE_STALE_MS = 1500; // some hosts only report when the head moves
+const NO_POSE_MS = 2500;    // no head data for this long -> swipe to aim instead
 const LOWER_Q_IF_AVG_MS = 20; // even at 30 fps a frame costs more than this -> less monster detail
 const RAISE_Q_IF_AVG_MS = 8;
 const raf = () => (typeof globalThis.requestAnimationFrame === 'function' ? globalThis.requestAnimationFrame : null);
 const caf = () => (typeof globalThis.cancelAnimationFrame === 'function' ? globalThis.cancelAnimationFrame : null);
 const now = () => Date.now();
+
+/** Sound is best-effort: an audio error must never stop input or the frame loop. */
+function safeAudio(sfx) {
+  const out = {};
+  for (const name of ['play', 'speak', 'resume', 'unlock', 'revive', 'startMusic', 'stopMusic', 'state']) {
+    out[name] = (...args) => { try { return sfx[name](...args); } catch { return undefined; } };
+  }
+  return out;
+}
 
 const DEV_CAPTURE = false; // set true only for on-device capture runs
 
@@ -72,12 +84,6 @@ export function createRailGunner() {
       this.look = { yaw: 0, pitch: 0, roll: 0 };
       this.timer = null;      // pending frame: { raf } or { timeout }
       this.menuIndex = 0;
-      this.homeAnchor = { yaw: 0, pitch: 0 }; // where the home menu hangs in space
-      this.homeHover = -1;                    // menu slot under the crosshair
-      this.homeTargetHover = false;           // crosshair on the showcase monster
-      this.showcase = { index: 0, since: 0, shotAt: -1 }; // home firing range
-      this.lookAwayFor = 0;                   // seconds spent looking away from the home menu
-      this.following = false;                 // home menu gliding back in front
       this.menu = null;          // pause / result options: { kind, items, index, openedAt }
       // temple gestures: tap / double tap / swipe / back, from the key event sequences
       this.temple = createTempleInput({
@@ -100,26 +106,24 @@ export function createRailGunner() {
       this.paused = false;
       this.focused = true;
 
-      // leaderboard / account authorization
       this.screen = 'game';
       this.lastPhase = 'ready';
-      this.rankText = '';
+      this.unloaded = false;
+      this.poseWaitFrom = 0;  // when the current wait for head data began
+      this.manual = false;    // no head data: swipes pick the target
+      this.manualTarget = null;
+      this.rafAt = 0;         // last host frame
+      this.hostGap = 0;       // moving average of the host frame interval
+      this.slowedAt = -Infinity;
       this.storage = makeStorage();
-      this.sfx = createSfx();
+      this.sfx = safeAudio(createSfx());
       this.best = Number(this.storage.get('railgunner.best.front60') || 0) || 0;
       this.game.best = this.best;
-      this.auth = createAuth(this.storage);
-      this.auth.load();
-      this.lb = createLeaderboard({
-        endpoint: LEADERBOARD_ENDPOINT,
-        mode: GAME_MODE,
-        storage: this.storage,
-      });
       this.medals = [];
       try { this.medals = JSON.parse(this.storage.get('railgunner.medals.front60') || '[]') || []; } catch { this.medals = []; }
       this.lifetime = emptyLifetime();
       try { this.lifetime = { ...emptyLifetime(), ...(JSON.parse(this.storage.get('railgunner.lifetime.front60') || '{}') || {}) }; } catch { /* ignore */ }
-      // first play: home -> tap -> sensitivity test -> tutorial -> run
+      // first play: home -> tap -> tutorial -> run (the sensitivity test is optional, from the menu)
       this.needsTutorial = !(this.devSkipTutorial || this.storage.get('railgunner.tutorial.front60'));
       this.tutorial = null;
       this.pendingStart = false;
@@ -136,27 +140,13 @@ export function createRailGunner() {
       } catch { /* ignore */ }
       this.newMedals = [];
       this.medalView = null;
-      this.board = {
-        loading: false,
-        entries: [],
-        me: null,
-        error: '',
-        message: '',
-        signedIn: !!this.auth.state.profile,
-        online: this.lb.online,
-        modeLabel: MODE_LABEL,
-      };
     },
 
     onReady() {
       try {
-        this.ctx = wx.createCanvasContext('scene');
+        this.acquireCtx();
         this.paint();
         this.loadSprites();
-        if (this.lb.online && this.lb.token) this.syncCloudProfile();
-        this.refreshBoard(); // the home screen shows the top 3 right away
-        // signed in before: refresh the account quietly (new one-time code, new rank)
-        if (this.auth.state.profile && this.auth.state.provider === 'rokid') this.doLogin({ silent: true });
         if (this.devAutostart) {
           setTimeout(() => {
             if (this.game.phase === 'ready') this.beginRun();
@@ -165,6 +155,14 @@ export function createRailGunner() {
       } catch (err) {
         this.setData({ error: '画布暂不可用，请返回重试' });
       }
+    },
+
+    /** The canvas can be missing on the first try (returns null): keep asking until it is there. */
+    acquireCtx() {
+      if (!this.ctx && !this.unloaded) {
+        try { this.ctx = wx.createCanvasContext('scene') || null; } catch { this.ctx = null; }
+      }
+      return this.ctx;
     },
 
     // Generated art is optional: load after the first frame so it never delays
@@ -208,22 +206,29 @@ export function createRailGunner() {
       this.visible = true;
       this.last = now();
       this.lastFrameAt = 0;
-      this.startSensor();
+      this.dirty = true;
+      if (this.needsHead()) this.startSensor();
       this.loop();
     },
 
     onHide() { this.release(); },
-    onUnload() { this.release(); this.ctx = null; },
+    onUnload() { this.unloaded = true; this.release(); this.ctx = null; },
 
     // ------------------------------------------------------------- sensor --
 
+    /** The home menu, medals and result screens never use the gyroscope. */
+    needsHead() {
+      return this.screen === 'sens' || this.game.phase === 'playing' || !!(this.tutorial && this.tutorial.state.active);
+    },
+
     startSensor() {
+      this.poseWaitFrom = now();
       if (this.sensor) return;
       const Ctor = typeof AbsoluteOrientationSensor === 'function'
         ? AbsoluteOrientationSensor
         : globalThis.AbsoluteOrientationSensor;
       if (typeof Ctor !== 'function') {
-        this.status = '未检测到姿态 · 可用电脑模拟';
+        this.status = '未检测到姿态';
         return;
       }
       try {
@@ -238,7 +243,7 @@ export function createRailGunner() {
           if (!this.base) {
             // give the wearer a moment to face forward, then zero on a settled pose
             if (!this.calibrationAt) this.calibrationAt = now();
-            if (now() - this.calibrationAt >= 800) {
+            if (now() - this.calibrationAt >= SETTLE_MS) {
               this.base = this.latest.slice();
               this.status = '头部追踪正常';
             }
@@ -248,7 +253,7 @@ export function createRailGunner() {
         };
         this.onSensorError = () => {
           if (this.sensor !== sensor) return;
-          this.status = '姿态不可用 · 游戏已暂停';
+          this.status = '姿态不可用';
           this.stopSensor();
         };
         sensor.addEventListener('reading', this.onReading);
@@ -256,7 +261,7 @@ export function createRailGunner() {
         sensor.start();
       } catch (err) {
         this.stopSensor();
-        this.status = '姿态不可用 · 可用电脑模拟';
+        this.status = '姿态不可用';
       }
     },
 
@@ -285,7 +290,7 @@ export function createRailGunner() {
     },
 
     readRawLook() {
-      if (!this.base || !this.latest || now() - this.readingAt > 300) return null;
+      if (!this.base || !this.latest || now() - this.readingAt > POSE_STALE_MS) return null;
       const pose = relativePose(this.base, this.latest, this.lastYaw);
       this.lastYaw = pose.yaw;
       this.lastPose = { yaw: pose.yaw, pitch: pose.pitch, roll: pose.roll };
@@ -323,84 +328,18 @@ export function createRailGunner() {
       this.sensState = null;
       this.screen = 'game';
       this.status = `灵敏度 ${this.sens.yaw.toFixed(2)}× 已保存`;
-      this.continueFirstRun();
+      if (this.pendingStart) this.continueFirstRun(); else this.goHome();
       this.paint();
     },
 
     // ---------------------------------------------------------- home menu --
 
     menuItems() {
-      const p = this.auth.state.profile;
-      const me = this.board.me;
       return [
-        { id: 'start', label: '开始游戏', sub: (!this.sensStored || this.needsTutorial) ? '先测灵敏度' : '' },
-        { id: 'board', label: '排行榜', sub: me && me.rank ? `第 ${me.rank} 名` : '' },
-        { id: 'account', label: p ? '账号' : '登录', sub: this.loggingIn ? '登录中…' : (p ? String(p.userName || '玩家').slice(0, 6) : 'Rokid') },
+        { id: 'start', label: '开始游戏', sub: '' },
         { id: 'medals', label: '勋章', sub: `${this.medals.length} / ${MEDALS.length}` },
         { id: 'sens', label: '灵敏度', sub: `${Number(this.sens.yaw).toFixed(2)}×` },
       ];
-    },
-
-    /** Screen rectangles of the home tiles (same layout the renderer draws). */
-    homeRects() {
-      return layoutPanels(this.menuItems().map((m) => HOME_LAYOUT[m.id]), this.homeAnchor, this.game.view, this.game.basis);
-    },
-
-    homeTargetQuad() {
-      return panelQuad(this.homeAnchor, HOME_TARGET, this.game.view, this.game.basis);
-    },
-
-    /** Home firing range: aim at the showcase monster and tap to shoot it. */
-    shootShowcase() {
-      if (this.showcase.shotAt >= 0) return;
-      this.showcase.shotAt = this.game.t;
-      this.sfx.play('kill', 8);
-    },
-
-    /** Next monster after a shot (0.35 s shatter) or every 6 s on its own. */
-    updateShowcase() {
-      const sc = this.showcase;
-      const t = this.game.t;
-      if (sc.shotAt >= 0 && t - sc.shotAt > 0.35) { sc.index += 1; sc.since = t; sc.shotAt = -1; }
-      else if (sc.shotAt < 0 && t - sc.since > 10) { sc.index += 1; sc.since = t; } // slow, calm rotation
-    },
-
-    /**
-     * Lazy follow: when the player looks well away from the home menu for a
-     * moment, it glides back in front of them instead of making them search.
-     */
-    followHome(dt) {
-      const a = this.homeAnchor;
-      let dy = this.game.yaw - a.yaw;
-      dy = Math.atan2(Math.sin(dy), Math.cos(dy));
-      const dp = this.game.pitch - a.pitch;
-      const away = Math.abs(dy) > FOLLOW_YAW || Math.abs(dp) > FOLLOW_PITCH;
-      this.lookAwayFor = away ? this.lookAwayFor + dt : (this.following ? this.lookAwayFor : 0);
-      if (this.lookAwayFor > FOLLOW_AFTER) this.following = true;
-      if (this.following) {
-        const k = Math.min(1, dt * 4); // ease in over ~0.5 s
-        a.yaw += dy * k;
-        const targetPitch = Math.max(-0.2, Math.min(0.2, this.game.pitch));
-        a.pitch += (targetPitch - a.pitch) * k;
-        if (Math.abs(dy) < 0.02 && Math.abs(targetPitch - a.pitch) < 0.02) { this.following = false; this.lookAwayFor = 0; }
-      }
-    },
-
-    /** The tile under the crosshair becomes the highlighted one. */
-    updateHomeHover() {
-      const hit = pickPanel(this.homeRects(), this.game.view);
-      this.homeTargetHover = hit < 0 && crosshairInQuad(this.homeTargetQuad(), this.game.view);
-      // only a move onto a different tile takes over, so a swipe's choice sticks
-      if (hit >= 0 && hit !== this.homeHover && hit !== this.menuIndex) {
-        this.menuIndex = hit;
-        this.sfx.play('hover');
-      }
-      this.homeHover = hit;
-    },
-
-    /** Hang the home menu straight ahead of where the player is looking now. */
-    recenterHome() {
-      this.homeAnchor = { yaw: this.game.yaw, pitch: Math.max(-0.2, Math.min(0.2, this.game.pitch)) };
     },
 
     isHome() {
@@ -411,18 +350,13 @@ export function createRailGunner() {
       const item = this.menuItems()[this.menuIndex] || this.menuItems()[0];
       this.sfx.play('calibrate');
       if (item.id === 'start') {
-        if (!this.base) { this.status = '等待姿态数据'; this.paint(); return; }
         this.pendingStart = true;
         this.continueFirstRun();
-      } else if (item.id === 'board') {
-        this.screen = 'board';
-        this.refreshBoard();
-      } else if (item.id === 'account') {
-        this.doLogin();
       } else if (item.id === 'medals') {
         this.screen = 'medals';
         this.medalView = medalSummary(this.medals);
       } else if (item.id === 'sens') {
+        this.startSensor();
         this.pendingStart = false; // retaking the test from the menu goes back home
         this.startSensitivity();
       }
@@ -431,8 +365,10 @@ export function createRailGunner() {
 
     goHome() {
       if (this.game.phase === 'over') this.game.reset();
-      this.recenterHome();
-      this.homeHover = -1;
+      this.stopSensor();
+      this.base = null; // zeroed again when the next run starts
+      this.calibrationAt = 0;
+      this.pendingStart = false;
       this.menuIndex = 0; // a plain tap starts a game: no head movement needed
       this.screen = 'game';
       this.status = '';
@@ -442,7 +378,7 @@ export function createRailGunner() {
     /** After each first-play step, move on to the next one, then start the run. */
     continueFirstRun() {
       if (!this.pendingStart) return;
-      if (!this.sensStored) { this.startSensitivity(); return; }
+      this.startSensor();
       if (this.needsTutorial) { this.startTutorial(); return; }
       this.pendingStart = false;
       this.beginRun();
@@ -478,7 +414,7 @@ export function createRailGunner() {
 
     /** True on screens that don't animate: draw them only when they change. */
     isStaticScreen() {
-      return this.screen === 'board' || this.screen === 'medals';
+      return this.screen === 'medals' || this.isHome() || !!(this.menu && this.menu.kind === 'pause');
     },
 
     loop() {
@@ -486,22 +422,27 @@ export function createRailGunner() {
       const t = now();
       const usingRaf = !!raf();
       // pace: under rAF skip host frames until our interval has passed
-      const overlay = !!this.menu || this.game.choosing; // frozen world + cards: 30 fps is plenty
+      const overlay = !!this.menu || this.game.choosing || this.game.phase !== 'playing'; // frozen world + cards: 30 fps is plenty
       const interval = this.isStaticScreen() ? STATIC_MS : overlay ? Math.max(this.frameMs, FRAME_SLOW_MS) : this.frameMs;
+      if (usingRaf && this.rafAt && t - this.rafAt < 100) this.hostGap = this.hostGap ? this.hostGap * 0.95 + (t - this.rafAt) * 0.05 : t - this.rafAt;
+      this.rafAt = t;
       if (this.lastFrameAt && t - this.lastFrameAt < interval - 2 && !(this.isStaticScreen() && this.dirty)) {
         this.schedule(usingRaf && !this.isStaticScreen() ? 0 : interval - (t - this.lastFrameAt));
         return;
       }
       this.lastFrameAt = t;
-      this.frame(t);
+      // one bad frame must never end the loop (that would freeze the whole screen)
+      try { this.frame(t); } catch (err) { if (DEV_CAPTURE) console.log('[railgunner] frame', err); }
       // adapt the frame rate to what this device can actually sustain
       const cost = now() - t;
       this.frameCost = this.frameCost ? this.frameCost * 0.92 + cost * 0.08 : cost;
       if (usingRaf && !this.isStaticScreen() && !overlay) {
-        if (this.frameMs === FRAME_FAST_MS && this.frameCost > SLOW_IF_AVG_MS) {
+        if (this.frameMs === FRAME_FAST_MS && (this.frameCost > SLOW_IF_AVG_MS || this.hostGap > HOST_SLOW_MS)) {
+          if (this.hostGap > HOST_SLOW_MS) this.slowedAt = t;
           this.frameMs = FRAME_SLOW_MS;
+          this.hostGap = 0;
           this.fastSince = 0;
-        } else if (this.frameMs === FRAME_SLOW_MS && this.frameCost < FAST_IF_AVG_MS) {
+        } else if (this.frameMs === FRAME_SLOW_MS && this.frameCost < FAST_IF_AVG_MS && t - this.slowedAt > RETRY_FAST_MS) {
           if (!this.fastSince) this.fastSince = t;
           else if (t - this.fastSince > 4000) { this.frameMs = FRAME_FAST_MS; this.fastSince = 0; }
         } else this.fastSince = 0;
@@ -523,8 +464,7 @@ export function createRailGunner() {
       this.last = t;
 
       if (this.isStaticScreen()) {
-        this.game.update(dt, {}); // keeps time moving for blinking prompts
-        this.render();
+        if (this.dirty || t - (this.drawnAt || 0) >= STATIC_MS) this.render();
         return;
       }
       if (this.screen === 'sens') {
@@ -550,16 +490,14 @@ export function createRailGunner() {
       if (!this.paused) {
         if (this.game.phase === 'playing') {
           if (look) {
+            this.manual = false;
+            this.poseWaitFrom = t;
             this.game.update(dt, { look, headYaw: this.lastPose ? this.lastPose.yaw : undefined });
           } else {
-            // never fake a pose: freeze the world instead of guessing
-            this.game.update(0, {});
-            this.status = '姿态丢失 · 请保持不动';
+            this.updateWithoutHead(dt);
           }
         } else {
-          // home / result: the world keeps animating and the head still aims
           this.game.update(dt, look ? { look } : {});
-          if (this.isHome()) { this.followHome(dt); this.updateHomeHover(); this.updateShowcase(); }
         }
       }
       this.devFrames += 1;
@@ -567,7 +505,6 @@ export function createRailGunner() {
       if (events.length) this.handleEvents(events);
       if (this.game.phase === 'over' && this.lastPhase !== 'over') {
         this.lastPhase = 'over';
-        this.submitRun();
       }
       this.render();
       this.devFrameMs = this.devFrameMs * 0.9 + (now() - t) * 0.1;
@@ -582,39 +519,35 @@ export function createRailGunner() {
     /** Ask for a redraw: the loop picks it up next frame (or draws now if it isn't running). */
     paint() {
       this.dirty = true;
-      if (this.timer === null) this.render();
+      if (!this.visible) return;
+      if (this.timer === null || this.isStaticScreen()) {
+        try { this.render(); } catch (err) { if (DEV_CAPTURE) console.log('[railgunner] paint', err); }
+        // leaving a static screen: don't wait out its long idle timer
+      }
+      if (this.timer && this.timer.timeout !== undefined && !this.isStaticScreen()) { this.cancelFrame(); this.schedule(0); }
     },
 
     render() {
+      if (!this.visible || !this.acquireCtx()) return; // stays dirty: drawn as soon as the canvas exists
       this.dirty = false;
-      if (!this.ctx || !this.visible) return;
+      this.drawnAt = now();
       draw(this.ctx, this.game, {
         status: this.status,
         paused: this.paused,
-        calibrating: this.game.phase === 'ready' && !this.base && this.screen === 'game',
-        board: this.screen === 'board' ? this.board : null,
+        calibrating: this.game.phase === 'playing' && !this.base && !this.manual && !this.menu,
+        manual: this.manual,
         medals: this.screen === 'medals' ? this.medalView : null,
-        rankText: this.rankText,
         newMedals: this.newMedals,
         medalCount: { unlocked: this.medals.length, total: MEDALS.length },
         tutorial: this.tutorial && this.tutorial.state.active ? this.tutorial.state : null,
         sensitivity: this.screen === 'sens' ? this.sensState : null,
-        firstRun: !this.sensStored || this.needsTutorial,
         sens: this.sens,
         sprites: this.sprites,
         lowFx: true,
         quality: this.quality,
-        menu: this.isHome() ? { items: this.menuItems(), index: this.menuIndex, hover: this.homeHover, anchor: this.homeAnchor, targetHover: this.homeTargetHover, showcase: this.showcase } : null,
+        menu: this.isHome() ? { items: this.menuItems(), index: this.menuIndex } : null,
         optionMenu: this.menu,
         toast: this.toast && now() < this.toast.until ? this.toast.text : '',
-        account: {
-          signedIn: !!this.auth.state.profile,
-          name: this.auth.state.profile ? String(this.auth.state.profile.userName || '玩家') : '',
-          provider: this.auth.state.provider,
-          loading: !!this.loggingIn,
-          message: this.board.message || '',
-        },
-        boardPreview: this.board,
         devInfo: this.devInfo,
       });
       this.ctx.flush?.();
@@ -634,13 +567,40 @@ export function createRailGunner() {
     // false shakes). Tap = confirm / pulse. Swipe (ArrowUp/Down) = pause in a
     // run, recalibrate while paused, and page through the menus elsewhere.
 
+    /** No head data: wait a moment, then let swipes pick the target so the run stays playable. */
+    updateWithoutHead(dt) {
+      if (!this.manual) {
+        if (now() - this.poseWaitFrom < NO_POSE_MS) { this.game.update(0, {}); this.status = '等待头部追踪'; return; }
+        this.manual = true;
+        this.toast = { text: '未检测到陀螺仪 · 滑动切换目标', until: now() + 3000 };
+      }
+      const o = this.manualTarget;
+      if (o && !o.alive) this.manualTarget = null;
+      if (!this.manualTarget && !this.game.choosing) this.aimNext(1);
+      const target = this.manualTarget;
+      this.game.update(dt, target ? { look: { ...lookAt([target.x, target.y, target.z]), roll: 0 } } : {});
+    },
+
+    /** Swipe aiming: the next enemy to the right (+1) or left (-1), wrapping. */
+    aimNext(dir) {
+      const alive = this.game.objects.filter((o) => o.alive).sort((a, b) => a.a - b.a);
+      if (!alive.length) { this.manualTarget = null; return; }
+      const i = alive.indexOf(this.manualTarget);
+      if (i >= 0) { this.manualTarget = alive[(i + dir + alive.length) % alive.length]; return; }
+      const gap = (o) => Math.abs(wrapAngle(o.a - this.game.yaw));
+      this.manualTarget = alive.reduce((best, o) => (gap(o) < gap(best) ? o : best));
+    },
+
     beginRun() {
       if (this.game.phase === 'over') this.game.restart();
       else this.game.start();
       this.sfx.unlock();
       this.sfx.startMusic();
       this.status = '开始';
-      this.rankText = '';
+      this.manual = false;
+      this.manualTarget = null;
+      this.poseWaitFrom = now();
+      if (this.sensor === null) this.startSensor();
       this.lastPhase = 'playing';
       this.newMedals = [];
     },
@@ -669,7 +629,7 @@ export function createRailGunner() {
         if (act) { if (this.sensState && !this.sensState.state.done && this.sensStored && !this.pendingStart) { this.sensState = null; this.goHome(); } else { if (this.sensState) this.sensState.skip(); this.finishSensitivity(); } }
         return true;
       }
-      if (this.screen === 'board' || this.screen === 'medals') { if (act) this.goHome(); return true; }
+      if (this.screen === 'medals') { if (act) this.goHome(); return true; }
       if (this.game.phase === 'playing') { if (act) this.openMenu('pause'); return true; }
       if (this.game.phase === 'over') { if (act) this.goHome(); return true; }
       return false; // home: let the host close the agent
@@ -706,7 +666,7 @@ export function createRailGunner() {
         this.pendingStart = true;
         this.continueFirstRun();
       } else {
-        // home: an abandoned run is not submitted
+        // home: an abandoned run is dropped
         this.paused = false;
         this.sfx.stopMusic();
         this.game.reset();
@@ -743,18 +703,19 @@ export function createRailGunner() {
       }
       if (this.tutorial && this.tutorial.state.active) {
         this.tutorial.update({ tap: true });
+        // a tap always moves on: it stands in for the look step on show
+        if (this.tutorial.state.index === 0) this.tutorial.update({ yaw: -1 });
+        else if (this.tutorial.state.index === 1) this.tutorial.update({ yaw: 1 });
         if (this.tutorial.state.done) this.finishTutorial();
         this.paint();
         return;
       }
-      if (this.screen === 'medals' || this.screen === 'board') { this.goHome(); return; }
+      if (this.screen === 'medals') { this.goHome(); return; }
       if (this.isHome()) {
-        if (this.homeTargetHover) { this.shootShowcase(); return; } // practice shot
         this.activateMenu();
         return;
       }
       if (this.paused && this.game.phase === 'playing') { this.openMenu('pause'); return; }
-      if (!this.base) { this.status = '等待姿态数据'; return; }
       if (this.game.phase === 'over') {
         this.openMenu('over'); // single or double tap on the result screen shows the options
       } else if (!this.game.pulse()) {
@@ -777,13 +738,15 @@ export function createRailGunner() {
         this.paint();
         return;
       }
-      if (this.screen === 'sens' || this.screen === 'board' || this.screen === 'medals') return; // tap returns
+      if (this.screen === 'sens') { this.onTap(); return; } // skip, as the screen says
+      if (this.screen === 'medals') { this.goHome(); return; }
       if (this.tutorial && this.tutorial.state.active) {
         this.tutorial.skip();
         this.finishTutorial();
         return;
       }
       if (this.game.phase === 'playing' && this.screen === 'game') {
+        if (this.manual) { this.aimNext(dir < 0 ? -1 : 1); return; }
         // during a run a swipe re-centres "straight ahead" on where you look now
         this.recalibrate();
         this.sfx.play('calibrate');
@@ -791,13 +754,6 @@ export function createRailGunner() {
         return;
       }
       if (this.game.phase === 'over') return; // tap or double tap opens the options
-      // home: move the highlight, or call the menu back when it's out of view
-      if (this.isHome() && !anyPanelOnScreen(this.homeRects())) {
-        this.recenterHome();
-        this.sfx.play('calibrate');
-        this.paint();
-        return;
-      }
       if (this.isHome()) {
         const n = this.menuItems().length;
         this.menuIndex = (this.menuIndex + (dir < 0 ? -1 : 1) + n) % n;
@@ -809,6 +765,8 @@ export function createRailGunner() {
 
     /** Every temple / hardware key goes through the gesture gate (lib/temple.js). */
     handleKey(event, phase) {
+      // the host only sends keys to the page on screen: if it skipped onShow, catch up
+      if (!this.visible && !this.unloaded) this.onShow();
       const code = event && (event.code || event.key);
       if (this.temple.handle(code, phase)) {
         try { if (event.preventDefault) event.preventDefault(); } catch { /* ignore */ }
@@ -821,6 +779,7 @@ export function createRailGunner() {
 
     /** Native tap on the canvas (the host may fire it for a temple tap too). */
     onCanvasTap() {
+      if (!this.visible && !this.unloaded) this.onShow();
       this.temple.handle('Tap', 'up');
     },
 
@@ -868,7 +827,6 @@ export function createRailGunner() {
         if (VOICE_CALLOUTS) this.sfx.speak(`获得勋章 ${this.newMedals.join('、')}`);
       }
       try { this.storage.set('railgunner.lifetime.front60', JSON.stringify(this.lifetime)); } catch { /* ignore */ }
-      if (this.lb.online && this.lb.token) this.syncCloudProfile();
     },
 
     // ----------------------------------------------------------- feedback --
@@ -899,112 +857,10 @@ export function createRailGunner() {
               this.game.best = this.best;
               try { this.storage.set('railgunner.best.front60', String(this.best)); } catch { /* ignore */ }
             }
-            if (this.lb.online && this.lb.token) this.syncCloudProfile();
-            break;
+                  break;
           default: break;
         }
       }
-    },
-
-    // ------------------------------------------------------- leaderboard --
-
-    refreshBoard() {
-      if (this.board.loading) return;
-      this.board.loading = true;
-      this.board.error = '';
-      this.board.signedIn = !!this.auth.state.profile;
-      this.paint();
-      this.lb.top(7)
-        .then((res) => {
-          this.board.entries = res.entries || [];
-          this.board.me = res.me || null;
-          this.board.online = !!res.online;
-          this.board.error = res.error || '';
-        })
-        .catch((err) => { this.board.error = String(err.message || err); })
-        .finally(() => {
-          this.board.loading = false;
-          this.paint();
-        });
-    },
-
-    doLogin({ silent = false } = {}) {
-      if (this.loggingIn) return;
-      this.loggingIn = true;
-      if (!silent) this.board.message = '正在读取 Rokid 账号…';
-      this.paint();
-      this.auth.login()
-        .then(async (profile) => {
-          this.board.signedIn = true;
-          this.board.message = this.auth.state.message || '';
-          if (this.lb.online && profile.code) {
-            // the one-time code is exchanged straight away and then forgotten
-            try {
-              const res = await this.lb.login(profile);
-              this.board.message = res.dev ? '开发模式登录（未校验 Rokid 账号）' : `已登录 · ${String(profile.userName || '玩家').slice(0, 8)}`;
-            } catch (err) {
-              this.board.message = `上榜登录失败：${String(err.message || err).slice(0, 20)}`;
-            } finally {
-              profile.code = null;
-            }
-          } else if (!this.lb.online && !this.board.message) {
-            this.board.message = `已登录 · ${String(profile.userName || '玩家').slice(0, 8)} · 本地榜`;
-          }
-        })
-        .catch((err) => { if (!silent) this.board.message = String(err.message || err).slice(0, 40); })
-        .finally(() => {
-          this.loggingIn = false;
-          if (this.lb.online && this.lb.token) this.syncCloudProfile();
-          this.refreshBoard();
-        });
-    },
-
-    // Restore best score / medals / lifetime from the server, merge with what
-    // this device already has, then push the merged snapshot back.
-    syncCloudProfile() {
-      if (!this.lb.online || !this.lb.token) return Promise.resolve();
-      return this.lb.fetchProfile()
-        .then((cloud) => {
-          if (!cloud) return;
-          const merged = {
-            best: Math.max(Number(this.best) || 0, Number(cloud.best) || 0),
-            medals: [...new Set([...(this.medals || []), ...(cloud.medals || [])])],
-            lifetime: mergeLifetimeMax(this.lifetime, cloud.lifetime),
-          };
-          this.best = merged.best;
-          this.medals = merged.medals;
-          this.lifetime = merged.lifetime;
-          this.game.best = Math.max(this.game.best || 0, this.best);
-          try { this.storage.set('railgunner.best.front60', String(this.best)); } catch { /* ignore */ }
-          try { this.storage.set('railgunner.medals.front60', JSON.stringify(this.medals)); } catch { /* ignore */ }
-          try { this.storage.set('railgunner.lifetime.front60', JSON.stringify(this.lifetime)); } catch { /* ignore */ }
-          this.paint();
-          return this.lb.saveProfile(merged).catch(() => null);
-        })
-        .catch(() => null);
-    },
-
-    submitRun() {
-      const run = {
-        score: this.game.score,
-        dist: Math.round(this.game.timeAlive), // seconds held; the board shows it as mm:ss
-        kills: this.game.kills,
-        mode: GAME_MODE,
-      };
-      this.rankText = '成绩上传中…';
-      this.paint();
-      this.lb.submit(run)
-        .then((res) => {
-          if (res.online && res.rank) {
-            this.rankText = `本次第 ${res.rank} 名 / 共 ${res.total} 人`;
-          } else if (res.online === false && res.local) {
-            this.rankText = this.lb.online ? '上传失败 · 已保存本地成绩' : '本地成绩 · 登录后上榜';
-          } else {
-            this.rankText = '成绩已提交';
-          }
-        })
-        .catch((err) => { this.rankText = `上传失败：${String(err.message || err).slice(0, 18)}`; })
-        .finally(() => this.paint());
     },
   };
 }

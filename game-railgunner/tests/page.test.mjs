@@ -15,17 +15,19 @@ function fakeCtx() {
   return new Proxy({}, { get: (t, k) => (k in t ? t[k] : () => {}), set: (t, k, v) => { t[k] = v; return true; } });
 }
 
-async function harness() {
+async function harness({ sensor: withSensor = true } = {}) {
   globalThis.__testWx = { createCanvasContext: () => fakeCtx() };
   const listeners = {};
   let sensor = null;
+  let starts = 0;
   globalThis.AbsoluteOrientationSensor = class {
     constructor() { sensor = this; }
     addEventListener(k, f) { listeners[k] = f; }
     removeEventListener() {}
-    start() {}
+    start() { starts += 1; }
     stop() {}
   };
+  if (!withSensor) delete globalThis.AbsoluteOrientationSensor;
   const mod = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}#${serial++}`);
   const page = mod.createRailGunner();
   page.setData = (d) => Object.assign(page.data, d);
@@ -35,7 +37,7 @@ async function harness() {
   page.cancelFrame();
   page.base = [0, 0, 0, 1];
   page.latest = [0, 0, 0, 1];
-  return { page, reading: () => listeners.reading?.(), get sensor() { return sensor; } };
+  return { page, starts: () => starts, reading: () => listeners.reading?.(), get sensor() { return sensor; } };
 }
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -45,32 +47,114 @@ function key(page, code) { page.onKeyDown({ code, preventDefault() {} }); page.o
 const templeTap = async (page) => { page.onTap(); };
 const close = (page) => { page.onUnload(); delete globalThis.AbsoluteOrientationSensor; };
 
-test('first play: tap on home -> sensitivity test -> tutorial -> the run starts', async () => {
+test('first play: tap on home -> tutorial -> the run starts; the sensitivity test is never forced', async () => {
   const { page } = await harness();
   try {
     page.sensStored = false;
     page.needsTutorial = true;
-    assert.equal(page.game.phase, 'ready');
-    assert.equal(page.tutorial, null, 'home shows first, not the tutorial');
     await templeTap(page);
-    assert.equal(page.screen, 'sens', 'sensitivity test comes first');
-    assert.equal(page.game.phase, 'ready');
-    // finish the test by feeding held head poses
-    const cal = page.sensState;
-    const hold = (yaw, pitch, sec) => { for (let t = 0; t < sec; t += 1 / 30) cal.update({ pose: { yaw, pitch }, dt: 1 / 30 }); };
-    hold(-0.4, 0, 1.2); hold(0.4, 0, 1.2);
-    while (cal.state.active) {
-      const st = cal.step(); const g = cal.state.baseGain; const pg = 1 + (g - 1) * 0.5;
-      hold(st.axis === 'yaw' ? st.angle / g : 0, st.axis === 'pitch' ? st.angle / pg : 0, 0.5);
-    }
-    await templeTap(page); // "轻拍继续"
-    assert.equal(page.screen, 'game');
-    assert.ok(page.sensStored && page.sens.yaw > 0);
-    assert.ok(page.tutorial && page.tutorial.state.active, 'then the tutorial');
-    assert.equal(page.game.phase, 'ready');
+    assert.ok(page.tutorial && page.tutorial.state.active, 'tutorial, not the sensitivity test');
     page.onSwipe(1); // skip the tutorial
-    assert.equal(page.game.phase, 'playing', 'and the run starts by itself');
+    assert.equal(page.game.phase, 'playing');
     assert.equal(page.needsTutorial, false);
+  } finally { close(page); }
+});
+
+test('tapping through the tutorial always moves on', async () => {
+  const { page } = await harness();
+  try {
+    page.needsTutorial = true;
+    tap(page);
+    for (let i = 0; i < 3 && page.tutorial; i += 1) tap(page);
+    assert.equal(page.game.phase, 'playing');
+  } finally { close(page); }
+});
+
+test('no gyroscope: home works, the run starts, and swipes switch targets', async () => {
+  const { page } = await harness({ sensor: false });
+  try {
+    page.base = null; page.latest = null;
+    assert.equal(page.isHome(), true);
+    swipe(page, 1);
+    assert.equal(page.menuIndex, 1, 'the menu moves without head data');
+    swipe(page, -1);
+    startRun(page);
+    page.cancelFrame();
+    page.last = Date.now(); page.frame(Date.now() + 30);
+    assert.equal(page.game.timeAlive, 0, 'waits for head data first');
+    page.poseWaitFrom = Date.now() - 3000;
+    const a = page.game.spawn({ kind: 'drone', a: -0.3, d: 20, y: 0 });
+    const b = page.game.spawn({ kind: 'drone', a: 0.3, d: 20, y: 0 });
+    page.frame(page.last + 30);
+    assert.ok(page.manual && page.game.timeAlive > 0, 'then the run goes on');
+    const first = page.manualTarget;
+    assert.ok(first === a || first === b);
+    swipe(page, 1);
+    assert.equal(page.manualTarget, first === a ? b : a, 'swipe picks the other one');
+    page.frame(page.last + 30);
+    assert.ok(Math.abs(page.game.yaw - page.manualTarget.a) < 0.1, 'and aims at it');
+  } finally { close(page); }
+});
+
+test('home never runs the gyroscope: on when a run starts, off when back home', async () => {
+  const h = await harness();
+  const { page } = h;
+  try {
+    assert.equal(page.sensor, null);
+    assert.equal(h.starts(), 0);
+    startRun(page);
+    assert.ok(page.sensor);
+    double(page); swipe(page, 1); tap(page);
+    assert.equal(page.isHome(), true);
+    assert.equal(page.sensor, null);
+  } finally { close(page); }
+});
+
+test('a frame that throws does not stop the loop', async () => {
+  const { page } = await harness();
+  try {
+    page.frame = () => { throw new Error('boom'); };
+    page.timer = null; page.lastFrameAt = 0;
+    page.loop();
+    assert.ok(page.timer, 'next frame scheduled');
+  } finally { page.cancelFrame(); close(page); }
+});
+
+test('keys wake the page when the host skipped onShow', async () => {
+  const { page } = await harness();
+  try {
+    page.onHide();
+    key(page, 'ArrowDown');
+    assert.equal(page.visible, true);
+    assert.equal(page.menuIndex, 1);
+  } finally { close(page); }
+});
+
+test('a canvas that is not ready yet is picked up later', async () => {
+  const { page } = await harness();
+  try {
+    page.ctx = null;
+    const make = globalThis.__testWx.createCanvasContext;
+    globalThis.__testWx.createCanvasContext = () => null;
+    page.paint();
+    assert.equal(page.ctx, null);
+    globalThis.__testWx.createCanvasContext = make;
+    page.paint();
+    assert.ok(page.ctx);
+  } finally { close(page); }
+});
+
+test('home is redrawn when something changes, not every frame', async () => {
+  const { page } = await harness();
+  try {
+    let draws = 0;
+    page.ctx.flush = () => { draws += 1; };
+    page.paint();
+    const t = Date.now();
+    for (let i = 1; i <= 10; i += 1) page.frame(t + i * 16);
+    assert.equal(draws, 1);
+    swipe(page, 1);
+    assert.equal(draws, 2, 'a swipe shows at once');
   } finally { close(page); }
 });
 
@@ -82,30 +166,6 @@ test('later plays go straight from home into the run', async () => {
     assert.equal(page.game.phase, 'playing');
     assert.notEqual(page.screen, 'sens');
   } finally { close(page); }
-});
-
-test('login from the home menu reads the account and shows it on the home screen', async () => {
-  const { page } = await harness();
-  try {
-    page.auth.logout();
-    page.menuIndex = 2;
-    assert.equal(page.menuItems()[2].label, '登录');
-    await templeTap(page);
-    for (let i = 0; i < 50 && page.loggingIn; i += 1) await wait(10);
-    assert.ok(page.auth.state.profile, 'profile read (local fallback without the Rokid host)');
-    assert.equal(page.menuItems()[2].label, '账号');
-    assert.ok(page.menuItems()[2].sub.length > 0, 'name shown next to the menu item');
-  } finally { close(page); }
-});
-
-test('the one-time account code is never written to storage', async () => {
-  const { createAuth } = await import(new URL('../lib/auth.js', import.meta.url).href);
-  const store = new Map();
-  const storage = { get: (k) => store.get(k) ?? null, set: (k, v) => store.set(k, v), remove: (k) => store.delete(k) };
-  const auth = createAuth(storage);
-  await auth.login();
-  const raw = [...store.values()].join(' ');
-  assert.ok(!/"code"/.test(raw) && !/"mobile"/.test(raw), raw);
 });
 
 test('home swipe: GlobalHook + ArrowDown moves the menu without opening the item', async () => {
@@ -167,6 +227,7 @@ test('frame pacing: slow frames drop to 30 fps, then lower monster detail', asyn
   globalThis.cancelAnimationFrame = () => {};
   try {
     page.visible = true;
+    page.game.start(); // home is static and not paced
     page.frameMs = 1000 / 60;
     page.frame = () => { const end = Date.now() + 26; while (Date.now() < end) { /* busy */ } };
     for (let i = 0; i < 40; i += 1) { page.timer = null; page.lastFrameAt = 0; page.qualitySince = 0; page.loop(); }
@@ -209,16 +270,18 @@ const startRun = (page) => {
 // a key as the glasses send it: keydown then keyup
 const press = (page, code) => { page.onKeyDown({ code, preventDefault() {} }); page.onKeyUp({ code, preventDefault() {} }); };
 
-test('tapping during the sensitivity test skips it (first play) and continues', async () => {
+test('a tap or a swipe leaves the sensitivity test', async () => {
   const { page } = await harness();
   try {
-    page.sensStored = false;
-    page.needsTutorial = false;
-    tap(page);
-    assert.equal(page.screen, 'sens');
-    tap(page);
-    assert.equal(page.sens.yaw, 1);
-    assert.equal(page.game.phase, 'playing');
+    for (const leave of [tap, swipe]) {
+      page.sensStored = false;
+      page.menuIndex = 2;
+      tap(page);
+      assert.equal(page.screen, 'sens');
+      leave(page);
+      assert.equal(page.isHome(), true);
+      assert.equal(page.sensor, null);
+    }
   } finally { close(page); }
 });
 
@@ -307,31 +370,27 @@ test('level-up cards: swipe moves the highlight, tap takes the skill and resumes
   } finally { close(page); }
 });
 
-test('home menu: swipe moves (wrapping), tap opens; leaderboard / medals / sensitivity close with a tap', async () => {
+test('home menu: swipe moves (wrapping), tap opens; medals / sensitivity close with a tap', async () => {
   const { page } = await harness();
   try {
-    assert.deepEqual(page.menuItems().map((m) => m.id), ['start', 'board', 'account', 'medals', 'sens']);
+    assert.deepEqual(page.menuItems().map((m) => m.id), ['start', 'medals', 'sens']);
     swipe(page, 1);
     assert.equal(page.menuIndex, 1);
     swipe(page, -1); swipe(page, -1);
-    assert.equal(page.menuIndex, 4, 'wraps');
+    assert.equal(page.menuIndex, 2, 'wraps');
     page.menuIndex = 1;
     tap(page);
-    assert.equal(page.screen, 'board');
-    swipe(page, 1);
-    assert.equal(page.screen, 'board', 'swipe does not leave');
-    tap(page);
-    assert.equal(page.screen, 'game', 'tap returns home');
-    page.menuIndex = 3;
-    tap(page);
     assert.equal(page.screen, 'medals');
-    tap(page);
-    assert.equal(page.screen, 'game');
-    page.menuIndex = 4;
+    swipe(page, 1);
+    assert.equal(page.screen, 'game', 'swipe returns');
+    page.menuIndex = 1;
+    tap(page); tap(page);
+    assert.equal(page.screen, 'game', 'tap returns');
+    page.menuIndex = 2;
     tap(page);
     assert.equal(page.screen, 'sens');
     tap(page);
-    assert.equal(page.screen, 'game', 'tap leaves the sensitivity test without changing it');
+    assert.equal(page.screen, 'game');
   } finally { close(page); }
 });
 
@@ -341,7 +400,7 @@ test('Back: taken over everywhere except the home screen (where the host closes 
     assert.equal(page.onBack(true), false, 'home: host default');
     page.menuIndex = 1; tap(page);
     assert.equal(page.onBack(true), true);
-    assert.equal(page.screen, 'game', 'leaderboard -> home');
+    assert.equal(page.screen, 'game', 'medals -> home');
     page.menuIndex = 0;
     startRun(page);
     assert.equal(page.onBack(true), true);
@@ -374,12 +433,12 @@ test('device tap sequence (GlobalHook … Enter 600 ms later) opens the item exa
     page.menuIndex = 1;
     press(page, 'GlobalHook');
     await wait(300);
-    assert.equal(page.screen, 'board', 'opened after the swipe guard');
+    assert.equal(page.screen, 'medals', 'opened after the swipe guard');
     await wait(300);
     press(page, 'Enter');           // the host's late confirm: same tap
     page.onCanvasTap();             // and a native bindtap: same tap
     await wait(50);
-    assert.equal(page.screen, 'board', 'not closed again by the late Enter / bindtap');
+    assert.equal(page.screen, 'medals', 'not closed again by the late Enter / bindtap');
   } finally { close(page); }
 });
 
@@ -407,74 +466,11 @@ test('keys are taken over (preventDefault) except Back on the home screen', asyn
   } finally { close(page); }
 });
 
-test('home: aiming the crosshair at a tile highlights it, a tap opens it', async () => {
-  const { page } = await harness();
-  try {
-    const DEG = Math.PI / 180;
-    page.game.update(0.05, { look: { yaw: -15 * DEG, pitch: 5.75 * DEG, roll: 0 } });
-    page.updateHomeHover();
-    assert.equal(page.menuItems()[page.menuIndex].id, 'board');
-    assert.equal(page.homeHover, page.menuIndex);
-    tap(page);
-    assert.equal(page.screen, 'board');
-  } finally { close(page); }
-});
-
-test('home: when the menu is out of view, a swipe calls it back in front of you', async () => {
-  const { page } = await harness();
-  try {
-    const DEG = Math.PI / 180;
-    page.game.update(0.05, { look: { yaw: 80 * DEG, pitch: 0, roll: 0 } });
-    swipe(page, 1);
-    assert.ok(Math.abs(page.homeAnchor.yaw - 80 * DEG) < 1e-6, 'menu re-hung where you look');
-    page.game.update(0.05, { look: { yaw: 80 * DEG - 15 * DEG, pitch: 11.5 * DEG, roll: 0 } });
-    page.updateHomeHover();
-    assert.equal(page.menuItems()[page.menuIndex].id, 'start', 'the re-hung sidebar is where you look');
-  } finally { close(page); }
-});
-
-test('home firing range: aim at the showcase monster and tap to shoot it; the next one steps in', async () => {
-  const { page } = await harness();
-  try {
-    const DEG = Math.PI / 180;
-    page.game.update(0.05, { look: { yaw: 15 * DEG, pitch: 2 * DEG, roll: 0 } });
-    page.updateHomeHover();
-    assert.equal(page.homeTargetHover, true);
-    const before = page.showcase.index;
-    tap(page);
-    assert.equal(page.screen, 'game', 'shooting does not open a menu item');
-    assert.equal(page.game.phase, 'ready');
-    assert.ok(page.showcase.shotAt >= 0, 'shot fired');
-    for (let i = 0; i < 5; i += 1) page.game.update(0.1, {});
-    page.updateShowcase();
-    assert.equal(page.showcase.index, before + 1, 'the next monster steps in');
-  } finally { close(page); }
-});
-
 test('home comfort: a plain tap starts a game without aiming at anything', async () => {
   const { page } = await harness();
   try {
-    page.updateHomeHover();
     assert.equal(page.menuItems()[page.menuIndex].id, 'start');
     tap(page);
     assert.notEqual(page.game.phase, 'ready', 'the game started');
-  } finally { close(page); }
-});
-
-test('home comfort: looking away for a moment makes the menu glide back in front', async () => {
-  const { page } = await harness();
-  try {
-    const DEG = Math.PI / 180;
-    const startYaw = page.homeAnchor.yaw;
-    page.game.update(0.05, { look: { yaw: 50 * DEG, pitch: 0, roll: 0 } });
-    page.followHome(0.5);
-    assert.equal(page.homeAnchor.yaw, startYaw, 'a short glance does not move the menu');
-    for (let i = 0; i < 40; i += 1) page.followHome(0.05);
-    assert.ok(Math.abs(page.homeAnchor.yaw - 50 * DEG) < 2 * DEG, 'the menu followed the head');
-    assert.equal(page.following, false, 'and settled');
-    const settled = page.homeAnchor.yaw;
-    page.game.update(0.05, { look: { yaw: 60 * DEG, pitch: 0, roll: 0 } });
-    page.followHome(2);
-    assert.ok(Math.abs(page.homeAnchor.yaw - settled) < 1e-9, 'small head moves inside the menu leave it put');
   } finally { close(page); }
 });
