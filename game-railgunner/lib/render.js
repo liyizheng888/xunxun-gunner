@@ -173,6 +173,7 @@ function drawSky(ctx, game, view, basis) {
 // the walls, one stroke for windows, rebar and debris. Far windows never draw,
 // and at lower quality only the nearest layer keeps its detail.
 const RUIN_XY = [];
+const RUIN_SEEN = []; // reused per layer: no per-frame array
 function tracePolyline(ctx, pts, view, basis, roll) {
   RUIN_XY.length = 0;
   let minX = Infinity, maxX = -Infinity;
@@ -197,7 +198,9 @@ function drawRuins(ctx, game, view, basis) {
   const level = alive > 8 ? Math.min(1, QUALITY.indexOf(DETAIL)) : QUALITY.indexOf(DETAIL);
   ctx.lineWidth = 1;
   RUINS.layers.forEach((layer, li) => {
-    const seen = layer.items.filter((it) => Math.abs(wrapAngle(it.a - game.yaw)) < 37 * DEG + it.span);
+    const seen = RUIN_SEEN;
+    seen.length = 0;
+    for (const it of layer.items) if (Math.abs(wrapAngle(it.a - game.yaw)) < 37 * DEG + it.span) seen.push(it);
     if (!seen.length) return;
     ctx.beginPath();
     for (const it of seen) for (const w of it.walls) tracePolyline(ctx, w, view, basis, roll);
@@ -1380,10 +1383,16 @@ export function draw(ctx, game, options = {}) {
   ctx.fillRect(0, 0, view.width, view.height);
   if (opts.devInfo) drawText(ctx, String(opts.devInfo).slice(0, 52), 6, 9, 8, WHITE);
 
+  // opts.profile (dev capture only): accumulates ms per stage so a device run
+  // can show where a low-quality frame spends its time.
+  const prof = opts.profile || null;
+  const clock = prof ? () => Date.now() : null;
+  let mark = clock ? clock() : 0;
+  const lap = (k) => { if (!prof) return; const t = clock(); prof[k] = (prof[k] || 0) + t - mark; mark = t; };
   const world = () => {
-    drawSky(ctx, game, view, basis);
-    drawRuins(ctx, game, view, basis);
-    drawGround(ctx, game, view, basis);
+    drawSky(ctx, game, view, basis); lap('sky');
+    drawRuins(ctx, game, view, basis); lap('ruins');
+    drawGround(ctx, game, view, basis); lap('ground');
   };
   // text-heavy screens sit on a plain star field: readable, and cheap to draw
   if (opts.medals) { drawSky(ctx, game, view, basis); drawMedals(ctx, view, opts.medals, opts.sprites || null); return; }
@@ -1396,16 +1405,17 @@ export function draw(ctx, game, options = {}) {
     const cleanScene = game.phase !== 'playing' || opts.paused || opts.calibrating;
     world();
     if (!cleanScene) {
-      drawEnemies(ctx, game, view, basis, showHud && lock ? lock.object.id : null, style, opts.sprites || null);
-      drawEffects(ctx, game, view, basis);
+      drawEnemies(ctx, game, view, basis, showHud && lock ? lock.object.id : null, style, opts.sprites || null); lap('enemies');
+      drawEffects(ctx, game, view, basis); lap('effects');
     }
     if (showHud && game.phase === 'playing' && !opts.paused && !opts.calibrating) {
       drawReticle(ctx, game, view, lock);
-      drawHud(ctx, game, view, basis);
+      drawHud(ctx, game, view, basis); lap('hud');
     }
   }
   drawOverlay(ctx, game, view, opts);
   if (game.phase === 'playing' && game.choosing) drawLevelUp(ctx, game, view);
+  lap('overlay');
   if (opts.optionMenu && opts.optionMenu.kind === 'pause') drawOptionMenu(ctx, game, view, opts.optionMenu);
   if (opts.toast) drawTextCentered(ctx, opts.toast, view.width / 2, 106, 14, WHITE, 0.9);
 }

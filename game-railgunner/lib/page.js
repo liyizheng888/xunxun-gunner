@@ -512,7 +512,14 @@ export function createRailGunner() {
         this.devFps = this.devFrames;
         this.devFrames = 0;
         this.devFpsAt = now();
-        if (DEV_CAPTURE) this.devInfo = `fps ${this.devFps} ${this.devFrameMs.toFixed(1)}ms ${Math.round(1000 / this.frameMs)}Hz audio ${this.sfx.state()}`;
+        if (DEV_CAPTURE) {
+          this.devInfo = `fps ${this.devFps} ${this.devFrameMs.toFixed(1)}ms ${Math.round(1000 / this.frameMs)}Hz audio ${this.sfx.state()}`;
+          // per-stage render cost over the last second (ms per frame)
+          const p = this.devProfile || {}, n = Math.max(1, this.devFps);
+          const parts = Object.keys(p).map((k) => `${k}=${(p[k] / n).toFixed(1)}`).join(' ');
+          console.log('[railgunner] perf', `fps=${this.devFps} q=${this.quality} choice=${!!this.game.choosing}`, parts);
+          this.devProfile = {};
+        }
       }
     },
 
@@ -549,8 +556,13 @@ export function createRailGunner() {
         optionMenu: this.menu,
         toast: this.toast && now() < this.toast.until ? this.toast.text : '',
         devInfo: this.devInfo,
+        profile: DEV_CAPTURE ? (this.devProfile || (this.devProfile = {})) : null,
       });
-      this.ctx.flush?.();
+      if (DEV_CAPTURE) {
+        const f0 = now();
+        this.ctx.flush?.();
+        this.devProfile.flush = (this.devProfile.flush || 0) + now() - f0;
+      } else this.ctx.flush?.();
     },
 
     release() {
@@ -783,8 +795,10 @@ export function createRailGunner() {
       this.temple.handle('Tap', 'up');
     },
 
+    // The host can send focus/blur before onLoad has built the game and audio.
     onHostBlur() {
       this.focused = false;
+      if (!this.game || !this.sfx) return;
       if (this.game.phase === 'playing' && !this.menu && !this.game.choosing) this.openMenu('pause');
       this.sfx.stopMusic();
     },
@@ -792,7 +806,7 @@ export function createRailGunner() {
     onHostFocus() {
       this.focused = true;
       this.last = now();
-      this.sfx.resume();
+      if (this.sfx) this.sfx.resume();
       // stay paused after an interruption; the player taps to continue
     },
 

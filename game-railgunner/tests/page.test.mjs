@@ -474,3 +474,15 @@ test('home comfort: a plain tap starts a game without aiming at anything', async
     assert.notEqual(page.game.phase, 'ready', 'the game started');
   } finally { close(page); }
 });
+
+test('host focus and blur before onLoad do not throw', async () => {
+  globalThis.__testWx = { createCanvasContext: () => fakeCtx() };
+  const mod = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}#${serial++}`);
+  const page = mod.createRailGunner();
+  page.setData = (d) => Object.assign(page.data, d);
+  assert.doesNotThrow(() => page.onHostFocus());
+  assert.doesNotThrow(() => page.onHostBlur());
+  page.onLoad({ skipTutorial: '1' });
+  assert.doesNotThrow(() => page.onHostFocus());
+  page.onUnload();
+});
