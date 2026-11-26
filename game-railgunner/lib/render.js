@@ -189,13 +189,73 @@ function tracePolyline(ctx, pts, view, basis, roll) {
   for (let i = 2; i < RUIN_XY.length; i += 2) ctx.lineTo(RUIN_XY[i], RUIN_XY[i + 1]);
 }
 
-function drawRuins(ctx, game, view, basis) {
-  const roll = rollOf(game);
-  const base = ctx.globalAlpha;
+function ruinsLevel(game) {
   // in a big fight the eye is on the monsters: drop the fine background detail
   let alive = 0;
   for (const o of game.objects) if (o.alive) alive += 1;
-  const level = alive > 8 ? Math.min(1, QUALITY.indexOf(DETAIL)) : QUALITY.indexOf(DETAIL);
+  return alive > 8 ? Math.min(1, QUALITY.indexOf(DETAIL)) : QUALITY.indexOf(DETAIL);
+}
+
+// Ruins cache. The ruins are static and far away, so for a small head turn the
+// last drawing only needs to shift. They are drawn once into a script Canvas
+// with a margin and blitted at the offset where the cached view centre now
+// projects; past RUIN_SHIFT px (rotation is not a pure shift at the edges),
+// a roll change, or a detail change, they are drawn again. Smoke animates, so
+// the high-detail level (with smoke) is always drawn live.
+const RUIN_MARGIN = 24;
+const RUIN_SHIFT = 6;
+const RUIN_ROLL = 0.004;
+const RUIN_REF = [0, 0, 0];
+let ruinCache = null;
+export const ruinStats = { draws: 0, blits: 0 };
+
+function drawRuinsCached(ctx, game, view, basis, CanvasCtor) {
+  const level = ruinsLevel(game);
+  if (!CanvasCtor || level > 1) { ruinCache = null; drawRuins(ctx, game, view, basis, level); return; }
+  const roll = rollOf(game);
+  const W = view.width + RUIN_MARGIN * 2, H = view.height + RUIN_MARGIN * 2;
+  let c = ruinCache;
+  let dx = 0, dy = 0, ok = false;
+  if (c && c.level === level && c.view === view && Math.abs(roll - c.roll) < RUIN_ROLL) {
+    // where the cached view's centre direction lands on screen now
+    RUIN_REF[0] = c.forward[0] * 100; RUIN_REF[1] = c.forward[1] * 100; RUIN_REF[2] = c.forward[2] * 100;
+    const p = project(RUIN_REF, view, basis, 0, roll);
+    if (p) { dx = p.x - view.cx; dy = p.y - view.cy; ok = Math.abs(dx) <= RUIN_SHIFT && Math.abs(dy) <= RUIN_SHIFT; }
+  }
+  if (!ok) {
+    try {
+      if (!c || c.w !== W || c.h !== H) {
+        const canvas = new CanvasCtor(W, H);
+        c = { canvas, cx: canvas.getContext('2d'), w: W, h: H };
+      }
+      const off = c.cx;
+      if (typeof off.clearRect === 'function') off.clearRect(0, 0, W, H);
+      off.globalAlpha = 1;
+      const big = c.bigView && c.bigView.base === view ? c.bigView : { ...view, width: W, height: H, cx: view.cx + RUIN_MARGIN, cy: view.cy + RUIN_MARGIN, base: view };
+      drawRuins(off, game, big, basis, level);
+      if (typeof off.flush === 'function') off.flush();
+      c.bigView = big;
+      c.view = view;
+      c.level = level;
+      c.roll = roll;
+      c.forward = basis.forward.slice();
+      ruinCache = c;
+      ruinStats.draws += 1;
+    } catch (err) {
+      // no usable script canvas on this host: draw live from now on
+      ruinCache = null;
+      RUIN_CANVAS_OK = false;
+      drawRuins(ctx, game, view, basis, level);
+      return;
+    }
+  } else ruinStats.blits += 1;
+  ctx.drawImage(c.canvas, 0, 0, W, H, dx - RUIN_MARGIN, dy - RUIN_MARGIN, W, H);
+}
+let RUIN_CANVAS_OK = true;
+
+function drawRuins(ctx, game, view, basis, level) {
+  const roll = rollOf(game);
+  const base = ctx.globalAlpha;
   ctx.lineWidth = 1;
   RUINS.layers.forEach((layer, li) => {
     const seen = RUIN_SEEN;
@@ -1391,7 +1451,7 @@ export function draw(ctx, game, options = {}) {
   const lap = (k) => { if (!prof) return; const t = clock(); prof[k] = (prof[k] || 0) + t - mark; mark = t; };
   const world = () => {
     drawSky(ctx, game, view, basis); lap('sky');
-    drawRuins(ctx, game, view, basis); lap('ruins');
+    drawRuinsCached(ctx, game, view, basis, RUIN_CANVAS_OK && opts.Canvas ? opts.Canvas : null); lap('ruins');
     drawGround(ctx, game, view, basis); lap('ground');
   };
   // text-heavy screens sit on a plain star field: readable, and cheap to draw

@@ -556,6 +556,8 @@ export function createRailGunner() {
         optionMenu: this.menu,
         toast: this.toast && now() < this.toast.until ? this.toast.text : '',
         devInfo: this.devInfo,
+        // script-owned Canvas for the ruins cache (absent in Node tests / old hosts)
+        Canvas: typeof globalThis.Canvas === 'function' ? globalThis.Canvas : null,
         profile: DEV_CAPTURE ? (this.devProfile || (this.devProfile = {})) : null,
       });
       if (DEV_CAPTURE) {
